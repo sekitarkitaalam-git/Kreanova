@@ -1160,17 +1160,91 @@
             );
         };
 
-        // --- PENGATURAN REKENING & TAUTAN AI STUDIO ---
+        // --- DATA BAWAAN PENGATURAN AI STUDIO & PENGUMUMAN ---
+        const DEFAULT_AI_MODULES = [
+            { title: 'Tutorial Penggunaan GenAI', url: '', icon: 'fa-robot', color: 'blue' },
+            { title: 'Apk. Asisten Usaha', url: '', icon: 'fa-pen', color: 'emerald' },
+            { title: 'Apk. Keuangan Pribadi', url: '', icon: 'fa-video', color: 'purple' },
+            { title: 'Apk. Resep Masakan Nusantara', url: '', icon: 'fa-certificate', color: 'amber' },
+            { title: 'Apk. Manajemen Kontrakan', url: '', icon: 'fa-gears', color: 'rose' },
+            { title: "Apk. Konten Qur'an Overlay", url: '', icon: 'fa-rocket', color: 'indigo' },
+            { title: 'Apk. Konten Motivasiku', url: '', icon: 'fa-star', color: 'amber' },
+            { title: 'Worksheet Anak', url: '', icon: 'fa-wand-magic-sparkles', color: 'sky' },
+            { title: 'E-Book Kisah Para Nabi', url: '', icon: 'fa-microchip', color: 'emerald' },
+            { title: 'Coming Soon', url: '', icon: 'fa-atom', color: 'purple' }
+        ];
+
+        const AI_ICON_OPTIONS = [
+            { value: 'fa-robot', label: 'Robot / AI' },
+            { value: 'fa-pen', label: 'Pena / Tulis' },
+            { value: 'fa-video', label: 'Video' },
+            { value: 'fa-certificate', label: 'Lencana / Resep' },
+            { value: 'fa-gears', label: 'Pengaturan / Sistem' },
+            { value: 'fa-rocket', label: 'Roket' },
+            { value: 'fa-star', label: 'Bintang' },
+            { value: 'fa-wand-magic-sparkles', label: 'Tongkat Sihir' },
+            { value: 'fa-microchip', label: 'Cip / E-Book' },
+            { value: 'fa-atom', label: 'Atom' },
+            { value: 'fa-book-open', label: 'Buku / Modul' },
+            { value: 'fa-utensils', label: 'Kuliner' },
+            { value: 'fa-wallet', label: 'Keuangan' },
+            { value: 'fa-graduation-cap', label: 'Edukasi' },
+            { value: 'fa-mobile-screen-button', label: 'Aplikasi' },
+            { value: 'fa-bullhorn', label: 'Promosi' }
+        ];
+
+        const AI_COLOR_OPTIONS = [
+            { value: 'blue', label: 'Biru', preview: 'bg-blue-500/20 text-blue-400 border-blue-500/40' },
+            { value: 'emerald', label: 'Hijau', preview: 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40' },
+            { value: 'purple', label: 'Ungu', preview: 'bg-purple-500/20 text-purple-400 border-purple-500/40' },
+            { value: 'amber', label: 'Kuning / Emas', preview: 'bg-amber-500/20 text-amber-400 border-amber-500/40' },
+            { value: 'rose', label: 'Merah Muda', preview: 'bg-rose-500/20 text-rose-400 border-rose-500/40' },
+            { value: 'indigo', label: 'Indigo', preview: 'bg-indigo-500/20 text-indigo-400 border-indigo-500/40' },
+            { value: 'sky', label: 'Biru Langit', preview: 'bg-sky-500/20 text-sky-400 border-sky-500/40' }
+        ];
+
+        const DEFAULT_ANNOUNCEMENT_CONTENT = `KREANOVA AI
+
+Ide Anda, Konten Luar Biasa.
+
+SELAMAT DATANG DI KREANOVA AI
+
+KreaNova AI hadir untuk membantu Anda mengubah ide sederhana menjadi konten kreatif dengan lebih cepat, praktis, dan mudah.
+
+──────────────────────
+
+🚀 CARA KERJA KREANOVA AI
+
+**Gabung • Miliki Lisensi • Bagikan • Dapatkan Bonus**
+
+KreaNova AI hadir dengan alur yang sederhana dan mudah dipahami. Ikuti beberapa langkah berikut untuk mulai mendapatkan manfaat dari produk digital dan program referral KreaNova AI.
+
+1️⃣ REGISTRASI
+
+Buat akun KreaNova AI dengan mengisi data pendaftaran yang diperlukan. Setelah akun berhasil dibuat, Anda dapat melanjutkan ke tahap berikutnya.
+
+2️⃣ AKTIVASI LISENSI
+
+Lakukan transfer sebesar **Rp 150.000** ke KreaNova AI untuk mendapatkan **lisensi produk digital** dan akses ke program yang tersedia.`;
+
+        // --- PENGATURAN REKENING, PENGUMUMAN & LINK AI STUDIO ---
         const AdminSettings = ({ showToast }) => {
             const [bankName, setBankName] = useState('');
             const [accountNumber, setAccountNumber] = useState('');
             const [accountHolder, setAccountHolder] = useState('');
-            const [linksJson, setLinksJson] = useState('[]');
-            const [saving, setSaving] = useState(false);
+            const [savingPayment, setSavingPayment] = useState(false);
+
+            const [announcementTitle, setAnnouncementTitle] = useState('Pengumuman');
+            const [announcementContent, setAnnouncementContent] = useState(DEFAULT_ANNOUNCEMENT_CONTENT);
+            const [savingAnnouncement, setSavingAnnouncement] = useState(false);
+
+            const [modules, setModules] = useState(DEFAULT_AI_MODULES);
+            const [savingModules, setSavingModules] = useState(false);
 
             useEffect(() => {
                 if (!window.KreaNovaBackend) return;
                 const { db, doc, getDoc } = window.KreaNovaBackend;
+
                 getDoc(doc(db, "settings", "payment")).then((snap) => {
                     if (snap.exists()) {
                         const d = snap.data();
@@ -1179,17 +1253,40 @@
                         setAccountHolder(d.accountHolder || '');
                     }
                 }).catch(() => {});
+
+                getDoc(doc(db, "settings", "announcement")).then((snap) => {
+                    if (snap.exists()) {
+                        const d = snap.data();
+                        setAnnouncementTitle(d.title || 'Pengumuman');
+                        if (typeof d.content === 'string') {
+                            setAnnouncementContent(d.content);
+                        }
+                    }
+                }).catch(() => {});
+
                 getDoc(doc(db, "settings", "links")).then((snap) => {
-                    if (snap.exists() && Array.isArray(snap.data().items)) {
-                        setLinksJson(JSON.stringify(snap.data().items, null, 2));
+                    if (snap.exists() && Array.isArray(snap.data().items) && snap.data().items.length > 0) {
+                        const loaded = snap.data().items.map((item, idx) => {
+                            const fb = DEFAULT_AI_MODULES[idx % DEFAULT_AI_MODULES.length];
+                            return {
+                                title: item.title || item.name || fb.title,
+                                url: item.url || '',
+                                icon: item.icon || fb.icon,
+                                color: item.color || fb.color
+                            };
+                        });
+                        setModules(loaded);
                     }
                 }).catch(() => {});
             }, []);
 
             const handleSavePayment = async (e) => {
                 e.preventDefault();
-                if (!window.KreaNovaBackend) return;
-                setSaving(true);
+                if (!window.KreaNovaBackend) {
+                    showToast('Koneksi Firebase belum tersedia.', 'error');
+                    return;
+                }
+                setSavingPayment(true);
                 try {
                     const { db, doc, setDoc } = window.KreaNovaBackend;
                     await setDoc(doc(db, "settings", "payment"), {
@@ -1199,65 +1296,235 @@
                     }, { merge: true });
                     showToast('Pengaturan rekening pembayaran tersimpan.', 'success');
                 } catch (err) {
-                    showToast('Gagal menyimpan: ' + err.message, 'error');
+                    showToast('Gagal menyimpan rekening: ' + err.message, 'error');
                 } finally {
-                    setSaving(false);
+                    setSavingPayment(false);
                 }
             };
 
-            const handleSaveLinks = async (e) => {
+            const handleSaveAnnouncement = async (e) => {
                 e.preventDefault();
-                if (!window.KreaNovaBackend) return;
-                let parsed;
-                try {
-                    parsed = JSON.parse(linksJson);
-                    if (!Array.isArray(parsed)) throw new Error('Format harus berupa array JSON.');
-                } catch (err) {
-                    showToast('JSON tidak valid: ' + err.message, 'error');
+                if (!window.KreaNovaBackend) {
+                    showToast('Koneksi Firebase belum tersedia.', 'error');
                     return;
                 }
-                setSaving(true);
+                setSavingAnnouncement(true);
                 try {
                     const { db, doc, setDoc } = window.KreaNovaBackend;
-                    await setDoc(doc(db, "settings", "links"), { items: parsed }, { merge: true });
-                    showToast('Daftar tautan AI Studio tersimpan.', 'success');
+                    await setDoc(doc(db, "settings", "announcement"), {
+                        title: announcementTitle.trim() || 'Pengumuman',
+                        content: announcementContent,
+                        updatedAt: new Date().toISOString()
+                    }, { merge: true });
+                    showToast('Informasi pengumuman (logo tengah) berhasil disimpan.', 'success');
                 } catch (err) {
-                    showToast('Gagal menyimpan tautan: ' + err.message, 'error');
+                    showToast('Gagal menyimpan pengumuman: ' + err.message, 'error');
                 } finally {
-                    setSaving(false);
+                    setSavingAnnouncement(false);
+                }
+            };
+
+            const updateModuleField = (index, field, value) => {
+                setModules((prev) => prev.map((m, i) => (i === index ? { ...m, [field]: value } : m)));
+            };
+
+            const handleAddModule = () => {
+                const nextColor = AI_COLOR_OPTIONS[modules.length % AI_COLOR_OPTIONS.length].value;
+                setModules((prev) => [
+                    ...prev,
+                    { title: `Modul Baru ${prev.length + 1}`, url: '', icon: 'fa-robot', color: nextColor }
+                ]);
+            };
+
+            const handleRemoveModule = (index) => {
+                setModules((prev) => prev.filter((_, i) => i !== index));
+            };
+
+            const handleSaveModules = async (e) => {
+                e.preventDefault();
+                if (!window.KreaNovaBackend) {
+                    showToast('Koneksi Firebase belum tersedia.', 'error');
+                    return;
+                }
+                setSavingModules(true);
+                try {
+                    const { db, doc, setDoc } = window.KreaNovaBackend;
+                    const sanitized = modules.map((m, idx) => ({
+                        title: (m.title || '').trim() || `Modul ${idx + 1}`,
+                        url: (m.url || '').trim(),
+                        icon: m.icon || 'fa-robot',
+                        color: m.color || 'blue'
+                    }));
+                    await setDoc(doc(db, "settings", "links"), {
+                        items: sanitized,
+                        updatedAt: new Date().toISOString()
+                    }, { merge: true });
+                    setModules(sanitized);
+                    showToast(`Berhasil! ${sanitized.length} modul & link AI Studio tersimpan.`, 'success');
+                } catch (err) {
+                    showToast('Gagal menyimpan modul AI Studio: ' + err.message, 'error');
+                } finally {
+                    setSavingModules(false);
                 }
             };
 
             return (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 animate-fade-in text-xs">
-                    <form onSubmit={handleSavePayment} className="glass-panel rounded-2xl p-6 space-y-3.5">
-                        <h3 className="text-sm font-bold text-white"><i className="fas fa-university text-blue-400 mr-2"></i>Rekening Pembayaran Registrasi</h3>
-                        <p className="text-[11px] text-slate-400">Ditampilkan di halaman Menunggu Aktivasi member baru.</p>
-                        <div>
-                            <label className="text-[10px] text-slate-400 uppercase font-bold block mb-1">Nama Bank / E-Wallet</label>
-                            <input type="text" value={bankName} onChange={(e) => setBankName(e.target.value)} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white outline-none focus:border-blue-500" placeholder="BCA / BRI / Mandiri" />
-                        </div>
-                        <div>
-                            <label className="text-[10px] text-slate-400 uppercase font-bold block mb-1">Nomor Rekening</label>
-                            <input type="text" value={accountNumber} onChange={(e) => setAccountNumber(e.target.value)} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white font-mono outline-none focus:border-blue-500" />
-                        </div>
-                        <div>
-                            <label className="text-[10px] text-slate-400 uppercase font-bold block mb-1">Atas Nama</label>
-                            <input type="text" value={accountHolder} onChange={(e) => setAccountHolder(e.target.value)} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white outline-none focus:border-blue-500" />
-                        </div>
-                        <button type="submit" disabled={saving} className="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-3 rounded-xl transition">Simpan Rekening</button>
-                    </form>
+                <div className="space-y-5 animate-fade-in text-xs">
+                    {/* Baris Atas: Pengumuman & Rekening Pembayaran */}
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                        <form onSubmit={handleSaveAnnouncement} className="glass-panel rounded-2xl p-6 space-y-3.5 flex flex-col">
+                            <div>
+                                <h3 className="text-sm font-bold text-white"><i className="fas fa-bullhorn text-amber-400 mr-2"></i>Pengumuman (Logo Tengah Navigasi)</h3>
+                                <p className="text-[11px] text-slate-400 mt-0.5">Muncul sebagai popup saat member menekan tombol logo besar di tengah navigasi bawah. Gunakan <code className="text-slate-300">**teks**</code> untuk menebalkan.</p>
+                            </div>
+                            <div>
+                                <label className="text-[10px] text-slate-400 uppercase font-bold block mb-1">Judul Popup</label>
+                                <input
+                                    type="text"
+                                    value={announcementTitle}
+                                    onChange={(e) => setAnnouncementTitle(e.target.value)}
+                                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white outline-none focus:border-amber-500"
+                                    placeholder="Pengumuman"
+                                />
+                            </div>
+                            <div className="flex-1 flex flex-col">
+                                <label className="text-[10px] text-slate-400 uppercase font-bold block mb-1">Isi Informasi / Pengumuman</label>
+                                <textarea
+                                    rows="9"
+                                    value={announcementContent}
+                                    onChange={(e) => setAnnouncementContent(e.target.value)}
+                                    className="w-full flex-1 bg-slate-950 border border-slate-700 rounded-xl p-3 text-white text-xs leading-relaxed outline-none focus:border-amber-500 custom-scrollbar"
+                                    placeholder="Tulis informasi atau pengumuman untuk member..."
+                                ></textarea>
+                            </div>
+                            <button type="submit" disabled={savingAnnouncement} className="w-full bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-extrabold py-3 rounded-xl transition">
+                                {savingAnnouncement ? <i className="fas fa-circle-notch fa-spin"></i> : 'Simpan Pengumuman'}
+                            </button>
+                        </form>
 
-                    <form onSubmit={handleSaveLinks} className="glass-panel rounded-2xl p-6 space-y-3.5">
-                        <h3 className="text-sm font-bold text-white"><i className="fas fa-link text-amber-400 mr-2"></i>Manajemen Tautan AI Studio</h3>
-                        <p className="text-[11px] text-slate-400">Format array JSON: <code className="text-slate-300">{'[{"title":"...","desc":"...","url":"https://..."}]'}</code></p>
-                        <textarea
-                            rows="8"
-                            value={linksJson}
-                            onChange={(e) => setLinksJson(e.target.value)}
-                            className="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-white font-mono text-[11px] outline-none focus:border-blue-500 custom-scrollbar"
-                        ></textarea>
-                        <button type="submit" disabled={saving} className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-3 rounded-xl transition">Simpan Tautan</button>
+                        <form onSubmit={handleSavePayment} className="glass-panel rounded-2xl p-6 space-y-3.5 self-start">
+                            <div>
+                                <h3 className="text-sm font-bold text-white"><i className="fas fa-university text-blue-400 mr-2"></i>Rekening Pembayaran Registrasi</h3>
+                                <p className="text-[11px] text-slate-400 mt-0.5">Ditampilkan di halaman Menunggu Aktivasi member baru.</p>
+                            </div>
+                            <div>
+                                <label className="text-[10px] text-slate-400 uppercase font-bold block mb-1">Nama Bank / E-Wallet</label>
+                                <input type="text" value={bankName} onChange={(e) => setBankName(e.target.value)} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white outline-none focus:border-blue-500" placeholder="BCA / BRI / Mandiri" />
+                            </div>
+                            <div>
+                                <label className="text-[10px] text-slate-400 uppercase font-bold block mb-1">Nomor Rekening</label>
+                                <input type="text" value={accountNumber} onChange={(e) => setAccountNumber(e.target.value)} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white font-mono outline-none focus:border-blue-500" />
+                            </div>
+                            <div>
+                                <label className="text-[10px] text-slate-400 uppercase font-bold block mb-1">Atas Nama</label>
+                                <input type="text" value={accountHolder} onChange={(e) => setAccountHolder(e.target.value)} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white outline-none focus:border-blue-500" />
+                            </div>
+                            <button type="submit" disabled={savingPayment} className="w-full bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold py-3 rounded-xl transition">
+                                {savingPayment ? <i className="fas fa-circle-notch fa-spin"></i> : 'Simpan Rekening'}
+                            </button>
+                        </form>
+                    </div>
+
+                    {/* Baris Bawah: Manajemen Modul & Link AI Studio */}
+                    <form onSubmit={handleSaveModules} className="glass-panel rounded-2xl p-6 space-y-4">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div>
+                                <h3 className="text-sm font-bold text-white"><i className="fas fa-robot text-emerald-400 mr-2"></i>Manajemen Modul & Link AI Studio</h3>
+                                <p className="text-[11px] text-slate-400 mt-0.5">Masukkan judul dan link APK/Web untuk setiap kartu di halaman AI Studio. Perubahan disimpan setelah menekan tombol Simpan.</p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <button
+                                    type="button"
+                                    onClick={handleAddModule}
+                                    className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[11px] transition whitespace-nowrap"
+                                >
+                                    <i className="fas fa-plus mr-1.5"></i>Tambah Modul
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={savingModules}
+                                    className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-[11px] transition whitespace-nowrap"
+                                >
+                                    {savingModules ? <i className="fas fa-circle-notch fa-spin"></i> : <><i className="fas fa-save mr-1.5"></i>Simpan Semua ({modules.length})</>}
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            {modules.map((mod, idx) => {
+                                const colorMeta = AI_COLOR_OPTIONS.find((c) => c.value === mod.color) || AI_COLOR_OPTIONS[0];
+                                return (
+                                    <div key={idx} className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 space-y-3">
+                                        <div className="flex items-center justify-between">
+                                            <div className="flex items-center gap-2.5">
+                                                <div className={`w-9 h-9 rounded-xl border flex items-center justify-center ${colorMeta.preview}`}>
+                                                    <i className={`fas ${mod.icon || 'fa-robot'} text-sm`}></i>
+                                                </div>
+                                                <span className="text-[11px] font-extrabold text-slate-300">Modul #{idx + 1}</span>
+                                            </div>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleRemoveModule(idx)}
+                                                className="text-slate-500 hover:text-red-400 p-1.5 rounded-lg hover:bg-red-500/10 transition"
+                                                title="Hapus modul"
+                                            >
+                                                <i className="fas fa-trash text-xs"></i>
+                                            </button>
+                                        </div>
+
+                                        <div>
+                                            <label className="text-[10px] text-slate-400 uppercase font-bold block mb-1">Judul Modul</label>
+                                            <input
+                                                type="text"
+                                                required
+                                                value={mod.title}
+                                                onChange={(e) => updateModuleField(idx, 'title', e.target.value)}
+                                                placeholder="Contoh: Apk. Keuangan Pribadi"
+                                                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white outline-none focus:border-emerald-500"
+                                            />
+                                        </div>
+
+                                        <div>
+                                            <label className="text-[10px] text-slate-400 uppercase font-bold block mb-1">Link APK / URL</label>
+                                            <input
+                                                type="text"
+                                                value={mod.url}
+                                                onChange={(e) => updateModuleField(idx, 'url', e.target.value)}
+                                                placeholder="https://... (kosongkan jika belum tersedia)"
+                                                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-emerald-300 font-mono text-[11px] outline-none focus:border-emerald-500"
+                                            />
+                                        </div>
+
+                                        <div className="grid grid-cols-2 gap-2.5">
+                                            <div>
+                                                <label className="text-[10px] text-slate-400 uppercase font-bold block mb-1">Ikon</label>
+                                                <select
+                                                    value={mod.icon}
+                                                    onChange={(e) => updateModuleField(idx, 'icon', e.target.value)}
+                                                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-2 text-white outline-none focus:border-emerald-500"
+                                                >
+                                                    {AI_ICON_OPTIONS.map((opt) => (
+                                                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                                    ))}
+                                                </select>
+                                            </div>
+                                            <div>
+                                                <label className="text-[10px] text-slate-400 uppercase font-bold block mb-1">Warna</label>
+                                                <select
+                                                    value={mod.color}
+                                                    onChange={(e) => updateModuleField(idx, 'color', e.target.value)}
+                                                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-2 text-white outline-none focus:border-emerald-500"
+                                                >
+                                                    {AI_COLOR_OPTIONS.map((opt) => (
+                                                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                                    ))}
+                                                </select>
+                                            </div>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
                     </form>
                 </div>
             );
