@@ -33,7 +33,7 @@
         import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
         // PERBAIKAN: Mengambil Auth untuk membuat akun member secara manual dari panel admin
         import { getAuth, createUserWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, collection, query, where, getDocs, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, collection, query, where, getDocs, onSnapshot, serverTimestamp, runTransaction } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
         window.KreaNovaBackendReady = false;
         window.KreaNovaBackendError = "";
@@ -63,7 +63,7 @@
                 const secondaryApp = initializeApp(firebaseConfig, "SecondaryAdminApp");
                 const secondaryAuth = getAuth(secondaryApp);
 
-                window.KreaNovaBackend = { db, collection, query, where, onSnapshot, getDocs, doc, setDoc, updateDoc, deleteDoc, getDoc, serverTimestamp, secondaryAuth, createUserWithEmailAndPassword, signOut };
+                window.KreaNovaBackend = { db, collection, query, where, onSnapshot, getDocs, doc, setDoc, updateDoc, deleteDoc, getDoc, serverTimestamp, runTransaction, secondaryAuth, createUserWithEmailAndPassword, signOut };
                 window.KreaNovaBackendError = "";
                 window.KreaNovaBackendReady = true;
                 window.dispatchEvent(new Event('kreanova-backend-ready'));
@@ -89,9 +89,12 @@
         const SPONSOR_BONUS_RATE = 0.40; // 40% dari registrasi Rp 150.000 = Rp 60.000
         const SPONSOR_BONUS_AMOUNT = REGISTRATION_FEE * SPONSOR_BONUS_RATE;
         const MAX_LEVEL = 10;
-        const UPGRADE_SOURCE_LEVEL = 9;
-        const UPGRADE_TARGET_LEVEL = 7; // Ubah ke 8 jika ingin 1 tingkat langsung di atas Level 9 (samakan dengan index.html)
-        const UPGRADE_RATE = 0.20; // 20% dari penghasilan bonus sponsor 40%
+        const REQUIRED_DIRECT_LEGS = ['KIRI', 'TENGAH', 'KANAN'];
+        const UPGRADE_REQUIRED_SPONSORS = 3; // Minimal 3 referral langsung aktif
+        const UPGRADE_SPONSOR_BONUS_THRESHOLD = UPGRADE_REQUIRED_SPONSORS * SPONSOR_BONUS_AMOUNT; // Rp 180.000
+        const UPGRADE_RATE = 0.20; // 20% dari hasil bonus sponsor
+        const UPGRADE_FEE_AMOUNT = Math.round(UPGRADE_SPONSOR_BONUS_THRESHOLD * UPGRADE_RATE); // Rp 36.000
+        const UPGRADE_UPLINE_STEPS = 2; // Naik ke upline kedua di atasnya (2 tingkat di atasnya)
 
         // Helper menghitung level node berdasarkan field `level` atau penelusuran upline
         const getNodeLevelByRefCode = async (refCode) => {
@@ -148,12 +151,114 @@
             return null;
         };
 
-        // Helper distribusi bonus sponsor (40%) & bonus upgrade (20% dari bonus sponsor Lv 9 -> upline Lv 7)
+        // Helper memeriksa kelayakan upgrade (full 3 kaki aktif & minimal 3 sponsor langsung aktif)
+        const checkUpgradeEligibility = async (memberData) => {
+            if (!window.KreaNovaBackend || !memberData?.referralCode) return { eligible: false };
+            const { db, collection, query, where, getDocs } = window.KreaNovaBackend;
+
+            const qLegs = query(collection(db, "users"), where("upline", "==", memberData.referralCode));
+            const snapLegs = await getDocs(qLegs);
+            const activeLegs = { KIRI: false, TENGAH: false, KANAN: false };
+            snapLegs.forEach(d => {
+                const data = d.data();
+                if (data.status === 'ACTIVE' && REQUIRED_DIRECT_LEGS.includes(data.position)) {
+                    activeLegs[data.position] = true;
+                }
+            });
+
+            const qSponsor = query(collection(db, "users"), where("sponsor", "==", memberData.referralCode));
+            const snapSponsor = await getDocs(qSponsor);
+            let activeSponsorCount = 0;
+            snapSponsor.forEach(d => {
+                if (d.data().status === 'ACTIVE') activeSponsorCount++;
+            });
+
+            const hasFullThreeLegs = REQUIRED_DIRECT_LEGS.every(leg => activeLegs[leg]);
+            const hasEnoughSponsorBonus = activeSponsorCount >= UPGRADE_REQUIRED_SPONSORS;
+            return {
+                eligible: !memberData.isUpgraded && hasFullThreeLegs && hasEnoughSponsorBonus,
+                activeLegs,
+                activeSponsorCount
+            };
+        };
+
+        // Helper eksekusi upgrade otomatis 20% (Rp 36.000) secara atomik ke upline kedua di atasnya
+        const evaluateAndProcessUpgrade = async (memberDocId, memberData) => {
+            if (!window.KreaNovaBackend || !memberDocId || !memberData) return { status: 'invalid' };
+            if (memberData.isUpgraded) return { status: 'already_upgraded', upgraded: true };
+            if (memberData.status !== 'ACTIVE') return { status: 'not_active' };
+
+            const eligibility = await checkUpgradeEligibility(memberData);
+            if (!eligibility.eligible) return { status: 'not_eligible' };
+
+            const { db, doc, runTransaction } = window.KreaNovaBackend;
+            const targetUpline = await findUplineAtSteps(memberData.upline, UPGRADE_UPLINE_STEPS);
+            const validTarget = (targetUpline && targetUpline.id !== memberDocId) ? targetUpline : null;
+
+            return await runTransaction(db, async (transaction) => {
+                const memberRef = doc(db, "users", memberDocId);
+                const memberSnap = await transaction.get(memberRef);
+                if (!memberSnap.exists()) return { status: 'not_found' };
+
+                const freshMember = memberSnap.data();
+                if (freshMember.isUpgraded) return { status: 'already_upgraded', upgraded: true };
+                if (freshMember.status !== 'ACTIVE') return { status: 'not_active' };
+
+                let targetRef = null;
+                let targetSnap = null;
+                if (validTarget) {
+                    targetRef = doc(db, "users", validTarget.id);
+                    targetSnap = await transaction.get(targetRef);
+                }
+
+                const alreadyContributed = Math.max(0, Number(freshMember.upgradeContributionTotal || 0));
+                const feeToPay = Math.max(0, UPGRADE_FEE_AMOUNT - alreadyContributed);
+                const currentWallet = Number(freshMember.walletAvailable || 0);
+
+                if (currentWallet < feeToPay) {
+                    return { status: 'insufficient_balance', feeToPay, currentWallet };
+                }
+
+                const recipientCode = (targetSnap && targetSnap.exists() && targetSnap.data().referralCode)
+                    ? targetSnap.data().referralCode
+                    : 'KREANOVA';
+
+                transaction.update(memberRef, {
+                    walletAvailable: currentWallet - feeToPay,
+                    isUpgraded: true,
+                    upgradedAt: new Date().toISOString(),
+                    upgradeContributionTotal: alreadyContributed + feeToPay,
+                    upgradeRecipientCode: recipientCode
+                });
+
+                if (targetRef && targetSnap && targetSnap.exists() && feeToPay > 0) {
+                    const targetData = targetSnap.data();
+                    transaction.update(targetRef, {
+                        walletAvailable: Number(targetData.walletAvailable || 0) + feeToPay,
+                        bonusUpgradeTotal: Number(targetData.bonusUpgradeTotal || 0) + feeToPay,
+                        upgradeReceivedCount: Number(targetData.upgradeReceivedCount || 0) + 1
+                    });
+                }
+
+                return {
+                    status: 'upgraded',
+                    upgraded: true,
+                    feeToPay,
+                    recipientCode,
+                    memberName: freshMember.name,
+                    memberCode: freshMember.referralCode
+                };
+            });
+        };
+
+        // Helper distribusi bonus sponsor penuh (40% = Rp 60.000) & cek upgrade otomatis 20% saat full 3 kaki aktif
         const distributeActivationBonuses = async (memberDocId, memberData) => {
-            if (!window.KreaNovaBackend || !memberData || memberData.bonusDistributed) return;
+            if (!window.KreaNovaBackend || !memberData || memberData.bonusDistributed) return [];
             const { db, doc, updateDoc, collection, query, where, getDocs } = window.KreaNovaBackend;
 
             const sponsorCode = memberData.sponsor ? memberData.sponsor.trim().toUpperCase() : '';
+            const uplineCode = memberData.upline ? memberData.upline.trim().toUpperCase() : '';
+
             if (sponsorCode && sponsorCode !== 'KREANOVA') {
                 const qSponsor = query(collection(db, "users"), where("referralCode", "==", sponsorCode));
                 const snapSponsor = await getDocs(qSponsor);
@@ -172,30 +277,13 @@
                         ? spData.level
                         : await getNodeLevelByRefCode(spData.referralCode);
 
-                    let upgradeAmount = 0;
-                    if (spLevel === UPGRADE_SOURCE_LEVEL) {
-                        const stepsUp = UPGRADE_SOURCE_LEVEL - UPGRADE_TARGET_LEVEL;
-                        const targetUpline = await findUplineAtSteps(spData.upline, stepsUp);
-                        if (targetUpline) {
-                            upgradeAmount = Math.round(SPONSOR_BONUS_AMOUNT * UPGRADE_RATE);
-                            await updateDoc(doc(db, "users", targetUpline.id), {
-                                walletAvailable: (targetUpline.data.walletAvailable || 0) + upgradeAmount,
-                                bonusUpgradeTotal: (targetUpline.data.bonusUpgradeTotal || 0) + upgradeAmount
-                            });
-                        }
-                    }
-
-                    const sponsorNetBonus = SPONSOR_BONUS_AMOUNT - upgradeAmount;
                     const spUpdate = {
-                        walletAvailable: (spData.walletAvailable || 0) + sponsorNetBonus,
+                        walletAvailable: Number(spData.walletAvailable || 0) + SPONSOR_BONUS_AMOUNT,
                         leftDirects: newLeft,
                         middleDirects: newMiddle,
                         rightDirects: newRight
                     };
                     if (spLevel > 0) spUpdate.level = spLevel;
-                    if (upgradeAmount > 0) {
-                        spUpdate.upgradeContributionTotal = (spData.upgradeContributionTotal || 0) + upgradeAmount;
-                    }
 
                     await updateDoc(doc(db, "users", spDoc.id), spUpdate);
                 }
@@ -204,6 +292,23 @@
             if (memberDocId) {
                 await updateDoc(doc(db, "users", memberDocId), { bonusDistributed: true });
             }
+
+            // Cek kelayakan upgrade otomatis untuk sponsor maupun upline penempatan (jika berbeda karena spillover)
+            const candidateCodes = [...new Set([sponsorCode, uplineCode].filter(c => c && c !== 'KREANOVA'))];
+            const processedUpgrades = [];
+
+            for (const code of candidateCodes) {
+                const qCand = query(collection(db, "users"), where("referralCode", "==", code));
+                const snapCand = await getDocs(qCand);
+                for (const candDoc of snapCand.docs) {
+                    const res = await evaluateAndProcessUpgrade(candDoc.id, candDoc.data());
+                    if (res && res.status === 'upgraded') {
+                        processedUpgrades.push(res);
+                    }
+                }
+            }
+
+            return processedUpgrades;
         };
 
         const Toast = ({ message, type, onClose }) => {
@@ -390,7 +495,9 @@
                         referralCode: refCode,
                         billAmount: billAmount,
                         walletAvailable: 0, leftDirects: 0, middleDirects: 0, rightDirects: 0,
-                        isQualified: false, qualifiedPairs: 0, bankName: "", bankAccount: "",
+                        isQualified: false, qualifiedPairs: 0,
+                        isUpgraded: false, upgradeContributionTotal: 0, bonusUpgradeTotal: 0, upgradeReceivedCount: 0,
+                        bankName: "", bankAccount: "",
                         status: status,
                         bonusDistributed: false,
                         createdAt: new Date().toISOString()
@@ -400,16 +507,19 @@
                     await setDoc(doc(db, "users", newUid), userData);
 
                     // 4. Distribusikan bonus jika langsung diposting dengan status ACTIVE
+                    let upgradeNote = '';
                     if (status === 'ACTIVE') {
-                        await distributeActivationBonuses(newUid, userData);
+                        const upgrades = await distributeActivationBonuses(newUid, userData);
+                        if (upgrades.length > 0) {
+                            upgradeNote = ` · Upgrade otomatis: ${upgrades.map(u => `${u.memberName} → ${u.recipientCode}`).join(', ')}`;
+                        }
                     }
 
-                    showToast(`Berhasil! ${name} diposting di kaki ${position} (Lv ${newMemberLevel}) di bawah ID ${finalUpline}`, "success");
-                    
-                    // Bersihkan Form
-                    setName(''); setEmail(''); setPhone(''); setPassword('');
-                    setSponsor(''); setUpline(''); setPosition('KIRI'); setStatus('ACTIVE');
-                    
+                    showToast(`Berhasil! ${name} diposting di kaki ${position} (Lv ${newMemberLevel}) di bawah ID ${finalUpline}${upgradeNote}`, "success");
+                    setName('');
+                    setEmail('');
+                    setPhone('');
+                    setPassword('');
                 } catch (error) {
                     showToast("Gagal Memposting: " + error.message, "error");
                 } finally {
@@ -596,8 +706,11 @@
                         level: resolvedLevel
                     });
 
-                    await distributeActivationBonuses(user.id, { ...user, level: resolvedLevel });
-                    showToast(`Akun ${user.name} berhasil DIAKTIFKAN!`, 'success');
+                    const upgrades = await distributeActivationBonuses(user.id, { ...user, level: resolvedLevel });
+                    const upgradeNote = upgrades.length > 0
+                        ? ` Upgrade otomatis diproses untuk: ${upgrades.map(u => `${u.memberName} (${formatIDR(u.feeToPay)})`).join(', ')}.`
+                        : '';
+                    showToast(`Akun ${user.name} berhasil DIAKTIFKAN!${upgradeNote}`, 'success');
                 } catch (e) { showToast("Gagal mengaktifkan: " + e.message, 'error'); }
             };
 
@@ -738,7 +851,10 @@
                                             <tr key={u.id} className="hover:bg-slate-800/40 transition">
                                                 <td className="p-3 md:p-4">
                                                     <p className="font-bold text-white truncate max-w-[150px] md:max-w-xs">{u.name}</p>
-                                                    <p className="text-[10px] text-yellow-500 font-mono mt-0.5">ID: {u.referralCode}{u.level ? ` · LV ${u.level}` : ''}</p>
+                                                    <p className="text-[10px] text-yellow-500 font-mono mt-0.5">
+                                                        ID: {u.referralCode}{u.level ? ` · LV ${u.level}` : ''}
+                                                        {u.isUpgraded && <span className="ml-1.5 bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-1.5 py-0.5 rounded text-[8px] font-bold font-sans">UPGRADED</span>}
+                                                    </p>
                                                     <p className="text-[10px] text-slate-400 truncate max-w-[150px] md:max-w-xs">{u.phone}</p>
                                                 </td>
                                                 <td className="p-3 md:p-4">
