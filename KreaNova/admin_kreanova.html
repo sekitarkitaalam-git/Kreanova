@@ -521,6 +521,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>KreaNova AI</title>
+    <link rel="icon" type="image/png" href="Logo%20KreaNova.png">
+    <link rel="apple-touch-icon" href="Logo%20KreaNova.png">
     <script src="https://cdn.tailwindcss.com"></script>
     <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
     <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
@@ -545,25 +547,44 @@
         import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, sendPasswordResetEmail } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
         import { getFirestore, doc, getDoc, setDoc, updateDoc, collection, query, where, getDocs, serverTimestamp, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
-        const firebaseConfig = {
-            apiKey: "AIzaSyCWpjChuqzjUe4_foM2gCS4_XoCQE33lHk",
-            authDomain: "kreanova-ai.firebaseapp.com",
-            projectId: "kreanova-ai",
-            storageBucket: "kreanova-ai.firebasestorage.app",
-            messagingSenderId: "154161008783",
-            appId: "1:154161008783:web:26965ec47a5f40b14f20fa",
-            measurementId: "G-Q6B30PVTP0"
-        };
-
         let app, auth, db;
-        try {
-            app = initializeApp(firebaseConfig);
-            auth = getAuth(app);
-            db = getFirestore(app);
-            window.KreaNovaBackend = { auth, db, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, sendPasswordResetEmail, doc, setDoc, updateDoc, getDoc, collection, query, where, getDocs, serverTimestamp, onSnapshot };
-        } catch (error) {
-            console.error("Firebase Initialization Error:", error);
+        window.KreaNovaBackendReady = false;
+        window.KreaNovaBackendError = "";
+
+        async function initFirebase() {
+            const isHttp = window.location.protocol === 'http:' || window.location.protocol === 'https:';
+            if (!isHttp) {
+                window.KreaNovaBackend = null;
+                window.KreaNovaBackendError = "Mode pratinjau lokal: koneksi Firebase otomatis aktif setelah dideploy ke Vercel dengan Environment Variables.";
+                window.KreaNovaBackendReady = true;
+                window.dispatchEvent(new Event('kreanova-backend-error'));
+                return;
+            }
+
+            try {
+                const res = await fetch('/api/firebase-config', { cache: 'no-store' });
+                const firebaseConfig = await res.json().catch(() => ({}));
+                if (!res.ok || !firebaseConfig.apiKey) {
+                    throw new Error(firebaseConfig.error || "Konfigurasi Firebase belum tersedia. Pastikan file api/firebase-config.js dan Environment Variables di Vercel sudah diatur.");
+                }
+
+                app = initializeApp(firebaseConfig);
+                auth = getAuth(app);
+                db = getFirestore(app);
+                window.KreaNovaBackend = { auth, db, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, sendPasswordResetEmail, doc, setDoc, updateDoc, getDoc, collection, query, where, getDocs, serverTimestamp, onSnapshot };
+                window.KreaNovaBackendError = "";
+                window.KreaNovaBackendReady = true;
+                window.dispatchEvent(new Event('kreanova-backend-ready'));
+            } catch (error) {
+                console.error("Firebase Initialization Error:", error);
+                window.KreaNovaBackend = null;
+                window.KreaNovaBackendError = error.message || "Gagal memuat konfigurasi Firebase.";
+                window.KreaNovaBackendReady = true;
+                window.dispatchEvent(new Event('kreanova-backend-error'));
+            }
         }
+
+        initFirebase();
     </script>
 
     <script type="text/babel">
@@ -649,15 +670,18 @@ Silakan cek Panel Admin untuk Aktivasi!`;
         // --- AKHIR SISTEM NOTIFIKASI TELEGRAM ---
 
         const KreaNovaLogo = ({ className = "w-12 h-12" }) => (
-            <img 
-                src="IMG_20260820_224441.jpg" 
-                alt="KreaNova AI Logo" 
-                className={`${className} object-cover rounded-full shadow-[0_0_15px_rgba(212,175,55,0.4)] border-2 border-[#d4af37]/60 bg-slate-900 transition-all duration-300`}
-                onError={(e) => {
-                    e.target.onerror = null; 
-                    e.target.src = "https://ui-avatars.com/api/?name=KreaNova+AI&background=020617&color=d4af37&rounded=true&bold=true&border=1";
-                }}
-            />
+            <div className={`${className} rounded-full overflow-hidden shrink-0 shadow-[0_0_15px_rgba(212,175,55,0.4)] border-2 border-[#d4af37]/60 bg-slate-900 transition-all duration-300`}>
+                <img 
+                    src="Logo%20KreaNova.png" 
+                    alt="KreaNova AI Logo" 
+                    className="w-full h-full object-cover scale-125"
+                    onError={(e) => {
+                        e.target.onerror = null; 
+                        e.target.classList.remove('scale-125');
+                        e.target.src = "https://ui-avatars.com/api/?name=KreaNova+AI&background=020617&color=d4af37&rounded=true&bold=true&border=1";
+                    }}
+                />
+            </div>
         );
 
         class ErrorBoundary extends React.Component {
@@ -694,26 +718,58 @@ Silakan cek Panel Admin untuk Aktivasi!`;
             const [successMsg, setSuccessMsg] = useState('');
             const [isResetting, setIsResetting] = useState(false);
 
+            const navigateToAdmin = async (setSession = false) => {
+                if (setSession) {
+                    try { sessionStorage.setItem('adminLoggedIn', 'true'); } catch (err) {}
+                }
+                const isHttp = window.location.protocol === 'http:' || window.location.protocol === 'https:';
+                if (!isHttp) {
+                    try {
+                        window.parent.postMessage({ type: 'kreanova-switch-file', file: 'admin.html' }, '*');
+                    } catch (err) {}
+                    return;
+                }
+                try {
+                    const check = await fetch('admin_kreanova.html', { method: 'HEAD' });
+                    window.location.href = check.ok ? 'admin_kreanova.html' : 'admin.html';
+                } catch (err) {
+                    window.location.href = 'admin_kreanova.html';
+                }
+            };
+
             const handleSubmit = async (e) => {
                 e.preventDefault(); 
                 setIsLoading(true); 
                 setErrorMsg('');
+
+                const identifier = email.trim();
+                const cleanPassword = password.trim();
+
+                if (identifier.toLowerCase() === 'admin') {
+                    if (cleanPassword === 'admin1980') {
+                        await navigateToAdmin(true);
+                    } else {
+                        setErrorMsg("Kata sandi admin salah. Silakan periksa kembali.");
+                    }
+                    setIsLoading(false);
+                    return;
+                }
                 
                 let retries = 0;
-                while (!window.KreaNovaBackend && retries < 20) {
-                    await new Promise(r => setTimeout(r, 500));
+                while (!window.KreaNovaBackend && !window.KreaNovaBackendReady && retries < 20) {
+                    await new Promise(r => setTimeout(r, 300));
                     retries++;
                 }
 
                 if (!window.KreaNovaBackend) {
-                    setErrorMsg("Gagal memuat sistem. Pastikan internet stabil."); 
+                    setErrorMsg(window.KreaNovaBackendError || "Gagal memuat sistem. Pastikan internet stabil."); 
                     setIsLoading(false); 
                     return;
                 }
 
                 try {
                     const { auth, signInWithEmailAndPassword } = window.KreaNovaBackend;
-                    const userCredential = await signInWithEmailAndPassword(auth, email, password);
+                    const userCredential = await signInWithEmailAndPassword(auth, identifier, password);
                     onLogin(userCredential.user);
                 } catch (error) {
                     setErrorMsg("Email atau kata sandi salah. Silakan periksa kembali.");
@@ -723,8 +779,13 @@ Silakan cek Panel Admin untuk Aktivasi!`;
             };
 
             const handleResetPassword = async () => {
-                if (!email) {
-                    setErrorMsg("Masukkan alamat email Anda terlebih dahulu di kolom email.");
+                const identifier = email.trim();
+                if (!identifier || !identifier.includes('@')) {
+                    setErrorMsg("Masukkan alamat email yang valid terlebih dahulu di kolom di atas.");
+                    return;
+                }
+                if (!window.KreaNovaBackend) {
+                    setErrorMsg(window.KreaNovaBackendError || "Sistem belum siap. Coba beberapa saat lagi.");
                     return;
                 }
                 setIsResetting(true);
@@ -732,7 +793,7 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                 setSuccessMsg('');
                 try {
                     const { auth, sendPasswordResetEmail } = window.KreaNovaBackend;
-                    await sendPasswordResetEmail(auth, email);
+                    await sendPasswordResetEmail(auth, identifier);
                     setSuccessMsg("Tautan reset password telah dikirim ke email Anda!");
                 } catch (error) {
                     setErrorMsg("Gagal mereset password. Pastikan email terdaftar.");
@@ -756,8 +817,8 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                         <form onSubmit={handleSubmit} className="space-y-4">
                             <div className="space-y-3">
                                 <div>
-                                    <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Email</label>
-                                    <input type="email" placeholder="Masukkan email..." value={email} onChange={e => setEmail(e.target.value)} className="w-full bg-slate-950 border border-slate-800 text-white rounded-xl px-4 py-3 text-sm focus:border-blue-500 focus:outline-none transition" required />
+                                    <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Email / Username</label>
+                                    <input type="text" placeholder="Masukkan email atau username..." value={email} onChange={e => setEmail(e.target.value)} className="w-full bg-slate-950 border border-slate-800 text-white rounded-xl px-4 py-3 text-sm focus:border-blue-500 focus:outline-none transition" required />
                                 </div>
                                 <div>
                                     <div className="flex justify-between items-center mb-1">
@@ -778,8 +839,9 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                                 {isLoading ? <i className="fas fa-circle-notch fa-spin text-xl"></i> : "Masuk ke Akun"}
                             </button>
                         </form>
-                        <div className="mt-6 text-center border-t border-slate-800 pt-5">
-                            <button type="button" onClick={onNavigateRegister} className="text-slate-400 text-sm hover:text-white transition-colors">Belum punya akun? <span className="text-yellow-500 font-bold">Daftar Sekarang</span></button>
+                        <div className="mt-6 text-center border-t border-slate-800 pt-5 space-y-2.5">
+                            <button type="button" onClick={onNavigateRegister} className="text-slate-400 text-sm hover:text-white transition-colors block w-full">Belum punya akun? <span className="text-yellow-500 font-bold">Daftar Sekarang</span></button>
+                            <button type="button" onClick={() => navigateToAdmin(false)} className="text-slate-500 text-xs hover:text-blue-400 transition-colors"><i className="fas fa-user-shield mr-1"></i> Masuk sebagai Admin</button>
                         </div>
                     </div>
                 </div>
@@ -806,6 +868,9 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                 setErrorMsg('');
                 
                 try {
+                    if (!window.KreaNovaBackend) {
+                        throw new Error(window.KreaNovaBackendError || "Sistem belum siap. Pastikan konfigurasi Firebase sudah aktif.");
+                    }
                     const { auth, db, createUserWithEmailAndPassword, doc, setDoc, collection, query, where, getDocs } = window.KreaNovaBackend;
                     
                     // 1. CARI POSISI KOSONG TERLEBIH DAHULU SEBELUM MEMBUAT AKUN AUTH
@@ -1841,11 +1906,12 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                             <div className="w-[56px] h-[56px] bg-gradient-to-b from-[#d4af37] to-yellow-600 rounded-full p-0.5 shadow-[0_5px_15px_rgba(212,175,55,0.4)] flex items-center justify-center">
                                 <div className="w-full h-full bg-slate-950 rounded-full flex items-center justify-center overflow-hidden border-[3px] border-white">
                                     <img 
-                                        src="IMG_20260820_224441.jpg" 
+                                        src="Logo%20KreaNova.png" 
                                         alt="KreaNova Logo" 
-                                        className="w-full h-full object-cover relative z-50"
+                                        className="w-full h-full object-cover scale-125 relative z-50"
                                         onError={(e) => {
                                             e.target.onerror = null; 
+                                            e.target.classList.remove('scale-125');
                                             e.target.src = "https://ui-avatars.com/api/?name=KN&background=020617&color=d4af37&bold=true&font-size=0.4";
                                         }}
                                     />
@@ -1870,14 +1936,18 @@ Silakan cek Panel Admin untuk Aktivasi!`;
 
             useEffect(() => {
                 let isMounted = true;
+                let unsub = null;
+                let timerId = null;
+
                 const checkAuth = () => {
+                    if (!isMounted) return;
                     if (window.KreaNovaBackend && window.KreaNovaBackend.auth) {
-                        const unsub = window.KreaNovaBackend.auth.onAuthStateChanged(async (firebaseUser) => {
+                        unsub = window.KreaNovaBackend.auth.onAuthStateChanged(async (firebaseUser) => {
                             if (firebaseUser) {
                                 try {
                                     const userDocRef = window.KreaNovaBackend.doc(window.KreaNovaBackend.db, "users", firebaseUser.uid);
                                     const userDoc = await window.KreaNovaBackend.getDoc(userDocRef);
-                                    if(userDoc.exists()) {
+                                    if (userDoc.exists()) {
                                         if (isMounted) {
                                             setUser(userDoc.data()); setView('APP');
                                         }
@@ -1886,7 +1956,7 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                                         // Mencegah user baru ditendang keluar oleh sensor keamanan secara prematur.
                                         setTimeout(async () => {
                                             const recheckDoc = await window.KreaNovaBackend.getDoc(userDocRef);
-                                            if(!recheckDoc.exists() && isMounted) {
+                                            if (!recheckDoc.exists() && isMounted) {
                                                 window.KreaNovaBackend.signOut(window.KreaNovaBackend.auth);
                                             }
                                         }, 2000);
@@ -1895,13 +1965,18 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                             }
                             if (isMounted) setLoadingApp(false);
                         });
-                        return unsub;
-                    } else { setTimeout(checkAuth, 500); }
+                    } else if (window.KreaNovaBackendReady) {
+                        setLoadingApp(false);
+                    } else {
+                        timerId = setTimeout(checkAuth, 300);
+                    }
                 };
-                const unsubscribe = checkAuth();
+
+                checkAuth();
                 return () => { 
-                    isMounted = false; 
-                    if(typeof unsubscribe === 'function') unsubscribe(); 
+                    isMounted = false;
+                    if (timerId) clearTimeout(timerId);
+                    if (typeof unsub === 'function') unsub(); 
                 };
             }, []);
 
@@ -1961,29 +2036,48 @@ Silakan cek Panel Admin untuk Aktivasi!`;
         import { getAuth, createUserWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
         import { getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, collection, query, where, getDocs, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
-        const firebaseConfig = {
-            apiKey: "AIzaSyCWpjChuqzjUe4_foM2gCS4_XoCQE33lHk",
-            authDomain: "kreanova-ai.firebaseapp.com",
-            projectId: "kreanova-ai",
-            storageBucket: "kreanova-ai.firebasestorage.app",
-            messagingSenderId: "154161008783",
-            appId: "1:154161008783:web:26965ec47a5f40b14f20fa",
-            measurementId: "G-Q6B30PVTP0"
-        };
+        window.KreaNovaBackendReady = false;
+        window.KreaNovaBackendError = "";
 
-        try {
-            const app = initializeApp(firebaseConfig);
-            const db = getFirestore(app);
-            
-            // PERBAIKAN: Membuka Aplikasi Firebase Kedua (Secondary) Khusus untuk Pendaftaran Manual. 
-            // Ini MENCEGAH Admin ter-logout saat membuatkan akun Firebase untuk member baru!
-            const secondaryApp = initializeApp(firebaseConfig, "SecondaryAdminApp");
-            const secondaryAuth = getAuth(secondaryApp);
+        async function initFirebase() {
+            const isHttp = window.location.protocol === 'http:' || window.location.protocol === 'https:';
+            if (!isHttp) {
+                window.KreaNovaBackend = null;
+                window.KreaNovaBackendError = "Mode pratinjau lokal: koneksi Firebase otomatis aktif setelah dideploy ke Vercel dengan Environment Variables.";
+                window.KreaNovaBackendReady = true;
+                window.dispatchEvent(new Event('kreanova-backend-error'));
+                return;
+            }
 
-            window.KreaNovaBackend = { db, collection, query, where, onSnapshot, getDocs, doc, setDoc, updateDoc, deleteDoc, getDoc, serverTimestamp, secondaryAuth, createUserWithEmailAndPassword, signOut };
-        } catch (error) {
-            console.error("Firebase Admin Error:", error);
+            try {
+                const res = await fetch('/api/firebase-config', { cache: 'no-store' });
+                const firebaseConfig = await res.json().catch(() => ({}));
+                if (!res.ok || !firebaseConfig.apiKey) {
+                    throw new Error(firebaseConfig.error || "Konfigurasi Firebase belum tersedia. Pastikan file api/firebase-config.js dan Environment Variables di Vercel sudah diatur.");
+                }
+
+                const app = initializeApp(firebaseConfig);
+                const db = getFirestore(app);
+                
+                // PERBAIKAN: Membuka Aplikasi Firebase Kedua (Secondary) Khusus untuk Pendaftaran Manual. 
+                // Ini MENCEGAH Admin ter-logout saat membuatkan akun Firebase untuk member baru!
+                const secondaryApp = initializeApp(firebaseConfig, "SecondaryAdminApp");
+                const secondaryAuth = getAuth(secondaryApp);
+
+                window.KreaNovaBackend = { db, collection, query, where, onSnapshot, getDocs, doc, setDoc, updateDoc, deleteDoc, getDoc, serverTimestamp, secondaryAuth, createUserWithEmailAndPassword, signOut };
+                window.KreaNovaBackendError = "";
+                window.KreaNovaBackendReady = true;
+                window.dispatchEvent(new Event('kreanova-backend-ready'));
+            } catch (error) {
+                console.error("Firebase Admin Error:", error);
+                window.KreaNovaBackend = null;
+                window.KreaNovaBackendError = error.message || "Gagal memuat konfigurasi Firebase.";
+                window.KreaNovaBackendReady = true;
+                window.dispatchEvent(new Event('kreanova-backend-error'));
+            }
         }
+
+        initFirebase();
     </script>
 
     <script type="text/babel">
@@ -2133,7 +2227,10 @@ Silakan cek Panel Admin untuk Aktivasi!`;
             const [loading, setLoading] = useState(true);
 
             useEffect(() => {
-                if (!window.KreaNovaBackend) return;
+                if (!window.KreaNovaBackend) {
+                    if (window.KreaNovaBackendReady) setLoading(false);
+                    return;
+                }
                 const { db, collection, onSnapshot, query, where, doc, deleteDoc } = window.KreaNovaBackend;
 
                 const unsubUsers = onSnapshot(collection(db, "users"), (snapshot) => {
@@ -2256,6 +2353,9 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                 setIsSubmitting(true);
                 
                 try {
+                    if (!window.KreaNovaBackend) {
+                        throw new Error(window.KreaNovaBackendError || "Koneksi Firebase belum siap.");
+                    }
                     const { db, setDoc, doc, secondaryAuth, createUserWithEmailAndPassword, signOut } = window.KreaNovaBackend;
                     
                     const finalSponsor = sponsor.trim().toUpperCase();
@@ -2398,7 +2498,10 @@ Silakan cek Panel Admin untuk Aktivasi!`;
             const [isSavingEdit, setIsSavingEdit] = useState(false);
 
             useEffect(() => {
-                if (!window.KreaNovaBackend) return;
+                if (!window.KreaNovaBackend) {
+                    if (window.KreaNovaBackendReady) setLoading(false);
+                    return;
+                }
                 const { db, collection, onSnapshot } = window.KreaNovaBackend;
 
                 const unsub = onSnapshot(collection(db, "users"), (snapshot) => {
@@ -2938,7 +3041,10 @@ Silakan cek Panel Admin untuk Aktivasi!`;
             const [selectedWdIds, setSelectedWdIds] = useState([]); // State untuk Checkbox
 
             useEffect(() => {
-                if (!window.KreaNovaBackend) return;
+                if (!window.KreaNovaBackend) {
+                    if (window.KreaNovaBackendReady) setLoading(false);
+                    return;
+                }
                 const { db, collection, onSnapshot, query } = window.KreaNovaBackend;
                 
                 const q = query(collection(db, "withdrawals"));
@@ -3224,7 +3330,7 @@ Silakan cek Panel Admin untuk Aktivasi!`;
 
             const handleSubmit = (e) => {
                 e.preventDefault();
-                if (username === 'admin' && password === 'admin1980') {
+                if (username.trim().toLowerCase() === 'admin' && password.trim() === 'admin1980') {
                     onLogin();
                 } else {
                     setError('Username atau Password salah!');
@@ -3258,13 +3364,13 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                                 Masuk ke Dasbor
                             </button>
                         </form>
-                    </div>
-                </div>
-            );
+        const readAdminSession = () => {
+            try { return sessionStorage.getItem('adminLoggedIn') === 'true'; } catch (err) { return false; }
         };
 
         const App = () => {
-            const [isLoggedIn, setIsLoggedIn] = useState(sessionStorage.getItem('adminLoggedIn') === 'true');
+            const [isLoggedIn, setIsLoggedIn] = useState(readAdminSession);
+            const [backendReady, setBackendReady] = useState(Boolean(window.KreaNovaBackendReady));
             const [activeMenu, setActiveMenu] = useState('dashboard');
             const [toast, setToast] = useState(null);
             
@@ -3309,11 +3415,35 @@ Silakan cek Panel Admin untuk Aktivasi!`;
             };
 
             const showToast = (msg, type) => setToast({ msg, type });
-            const handleLogin = () => { sessionStorage.setItem('adminLoggedIn', 'true'); setIsLoggedIn(true); };
-            const handleLogout = () => { sessionStorage.removeItem('adminLoggedIn'); setIsLoggedIn(false); };
+            const handleLogin = () => {
+                try { sessionStorage.setItem('adminLoggedIn', 'true'); } catch (err) {}
+                setIsLoggedIn(true);
+            };
+            const handleLogout = () => {
+                try { sessionStorage.removeItem('adminLoggedIn'); } catch (err) {}
+                setIsLoggedIn(false);
+            };
 
             useEffect(() => {
-                if (!window.KreaNovaBackend || !isLoggedIn) return;
+                if (window.KreaNovaBackendReady) {
+                    setBackendReady(true);
+                    return;
+                }
+                const onReady = () => setBackendReady(true);
+                window.addEventListener('kreanova-backend-ready', onReady);
+                window.addEventListener('kreanova-backend-error', onReady);
+                return () => {
+                    window.removeEventListener('kreanova-backend-ready', onReady);
+                    window.removeEventListener('kreanova-backend-error', onReady);
+                };
+            }, []);
+
+            useEffect(() => {
+                if (!isLoggedIn || !backendReady) return;
+                if (!window.KreaNovaBackend) {
+                    if (window.KreaNovaBackendError) showToast(window.KreaNovaBackendError, "warning");
+                    return;
+                }
                 const { db, collection, query, where, onSnapshot } = window.KreaNovaBackend;
                 
                 // 1. PENDETEKSI PENDAFTARAN BARU
@@ -3349,7 +3479,7 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                 }, (error) => { console.error(error); });
 
                 return () => { unsubUsers(); unsubWD(); };
-            }, [isLoggedIn]);
+            }, [isLoggedIn, backendReady]);
 
             if (!isLoggedIn) return <AdminLogin onLogin={handleLogin} />;
 
@@ -3436,7 +3566,7 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                         </header>
 
                         <div className="flex-1 overflow-y-auto p-4 md:p-8 custom-scrollbar">
-                            <div className="max-w-7xl mx-auto pb-8">
+                            <div key={backendReady ? 'ready' : 'init'} className="max-w-7xl mx-auto pb-8">
                                 {activeMenu === 'dashboard' && <DashboardOverview />}
                                 {activeMenu === 'manual_post' && <AdminManualPost showToast={showToast} />}
                                 {activeMenu === 'users' && <AdminUsers showToast={showToast} />}
@@ -3455,6 +3585,41 @@ Silakan cek Panel Admin untuk Aktivasi!`;
 </body>
 </html></textarea>
 
+  <textarea id="tpl-api" style="display:none">/**
+ * Vercel Serverless Function: /api/firebase-config
+ * Menyajikan konfigurasi Firebase dari Environment Variables Vercel
+ * sehingga API key tidak perlu ditulis langsung di dalam file HTML GitHub.
+ */
+module.exports = function handler(req, res) {
+  if (req.method !== 'GET') {
+    res.setHeader('Allow', 'GET');
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
+
+  const config = {
+    apiKey: process.env.FIREBASE_API_KEY || '',
+    authDomain: process.env.FIREBASE_AUTH_DOMAIN || '',
+    projectId: process.env.FIREBASE_PROJECT_ID || '',
+    storageBucket: process.env.FIREBASE_STORAGE_BUCKET || '',
+    messagingSenderId: process.env.FIREBASE_MESSAGING_SENDER_ID || '',
+    appId: process.env.FIREBASE_APP_ID || '',
+    measurementId: process.env.FIREBASE_MEASUREMENT_ID || ''
+  };
+
+  const requiredKeys = ['apiKey', 'authDomain', 'projectId', 'appId'];
+  const missing = requiredKeys.filter((key) => !config[key]);
+
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
+
+  if (missing.length > 0) {
+    return res.status(500).json({
+      error: `Environment Variables Firebase belum lengkap di Vercel: ${missing.join(', ')}`
+    });
+  }
+
+  return res.status(200).json(config);
+};</textarea>
+
   <!-- ========================================================================
        STRUKTUR APLIKASI UTAMA
        ======================================================================== -->
@@ -3467,16 +3632,16 @@ Silakan cek Panel Admin untuk Aktivasi!`;
           <span class="brand-name">Kreanova</span>
           <span class="brand-badge">Kanvas Kosong</span>
         </div>
-      </div>
-
-      <div class="topbar-center">
-        <!-- Switcher 2 File -->
+        <!-- Switcher 3 File -->
         <nav class="segmented" aria-label="Pilih file">
           <button type="button" class="seg-btn mono active" data-file="index.html">
             index.html
           </button>
           <button type="button" class="seg-btn mono" data-file="admin.html">
             admin.html
+          </button>
+          <button type="button" class="seg-btn mono" data-file="api/firebase-config.js">
+            api/firebase-config.js
           </button>
         </nav>
 
@@ -3582,13 +3747,14 @@ Silakan cek Panel Admin untuk Aktivasi!`;
      */
     (function () {
       'use strict';
-      const STORAGE_KEY = 'kreanova_canvas_files_v3';
+      const STORAGE_KEY = 'kreanova_canvas_files_v5';
       const THEME_KEY = 'kreanova_canvas_theme_v1';
 
       // Ambil template awal (textarea dipakai agar tag script di dalam masing-masing file tetap utuh)
       const DEFAULTS = {
         'index.html': document.getElementById('tpl-index').value.trim() + '\n',
-        'admin.html': document.getElementById('tpl-admin').value.trim() + '\n'
+        'admin.html': document.getElementById('tpl-admin').value.trim() + '\n',
+        'api/firebase-config.js': document.getElementById('tpl-api').value.trim() + '\n'
       };
 
       // State aplikasi
@@ -3636,7 +3802,8 @@ Silakan cek Panel Admin untuk Aktivasi!`;
             const parsed = JSON.parse(raw);
             return {
               'index.html': typeof parsed['index.html'] === 'string' ? parsed['index.html'] : DEFAULTS['index.html'],
-              'admin.html': typeof parsed['admin.html'] === 'string' ? parsed['admin.html'] : DEFAULTS['admin.html']
+              'admin.html': typeof parsed['admin.html'] === 'string' ? parsed['admin.html'] : DEFAULTS['admin.html'],
+              'api/firebase-config.js': typeof parsed['api/firebase-config.js'] === 'string' ? parsed['api/firebase-config.js'] : DEFAULTS['api/firebase-config.js']
             };
           }
           return { ...DEFAULTS };
@@ -3710,9 +3877,16 @@ Silakan cek Panel Admin untuk Aktivasi!`;
        */
       function renderPreview() {
         const content = state.files[state.activeFile];
-        const empty = isBodyEmpty(content);
+        const isServerFile = state.activeFile.endsWith('.js');
+        const empty = isServerFile || isBodyEmpty(content);
+        const descEl = els.emptyState.querySelector('.empty-desc');
 
         els.emptyTitle.textContent = state.activeFile;
+        if (descEl) {
+          descEl.textContent = isServerFile
+            ? 'File server Vercel (JavaScript) tidak memiliki tampilan visual. Buka mode kode untuk menyalin atau mengunduh.'
+            : 'Kanvas masih kosong dan siap diisi. Buka mode kode untuk mulai menulis atau menyalin kerangka HTML dasar.';
+        }
         els.emptyState.classList.toggle('hidden', !empty);
         els.canvasFrame.classList.toggle('has-content', !empty);
         els.iframe.srcdoc = empty ? '' : content;
@@ -3795,11 +3969,12 @@ Silakan cek Panel Admin untuk Aktivasi!`;
       function downloadActiveFile() {
         try {
           const content = state.files[state.activeFile];
-          const blob = new Blob([content], { type: 'text/html;charset=utf-8' });
+          const isJs = state.activeFile.endsWith('.js');
+          const blob = new Blob([content], { type: isJs ? 'application/javascript;charset=utf-8' : 'text/html;charset=utf-8' });
           const url = URL.createObjectURL(blob);
           const link = document.createElement('a');
           link.href = url;
-          link.download = state.activeFile;
+          link.download = state.activeFile.split('/').pop();
           document.body.appendChild(link);
           link.click();
           document.body.removeChild(link);
@@ -3862,8 +4037,20 @@ Silakan cek Panel Admin untuk Aktivasi!`;
       els.fileBtns.forEach((btn) => {
         btn.addEventListener('click', () => {
           state.activeFile = btn.dataset.file;
+          if (state.activeFile.endsWith('.js')) {
+            state.activeView = 'code';
+          }
           render();
         });
+      });
+
+      window.addEventListener('message', (event) => {
+        const data = event.data;
+        if (data && data.type === 'kreanova-switch-file' && state.files[data.file]) {
+          state.activeFile = data.file;
+          state.activeView = data.file.endsWith('.js') ? 'code' : 'preview';
+          render();
+        }
       });
 
       els.viewBtns.forEach((btn) => {
