@@ -155,10 +155,26 @@
             if (!memberData) return 1;
             const cfg = getActiveBonusConfig(bonusConfig);
             const saved = Number(memberData.upgradeLevel);
-            if (Number.isFinite(saved) && saved >= 1) return Math.min(MAX_LEVEL, Math.floor(saved));
+            if (!Number.isFinite(saved) || saved < 2) return 1;
+
+            const maxSaved = Math.min(MAX_LEVEL, Math.floor(saved));
+            const history = Array.isArray(memberData.upgradeHistory) ? memberData.upgradeHistory : [];
             const paid = Math.max(0, Number(memberData.upgradeContributionTotal || 0));
-            if (memberData.isUpgraded && paid >= cfg.tiers[0].upgradeFee) return 2;
-            return 1;
+
+            let verifiedLevel = 1;
+            for (const tier of cfg.tiers) {
+                if (tier.toLevel > maxSaved) break;
+                const matchedEntry = history.find(h =>
+                    Number(h.toLevel) === tier.toLevel &&
+                    (Number(h.schemaVersion) >= 2 || Number(h.feePaid) >= tier.upgradeFee || Number(h.upgradePercent) === cfg.upgradePercent)
+                );
+                if (matchedEntry || paid >= getCumulativeUpgradeFeeUntil(tier.toLevel, cfg)) {
+                    verifiedLevel = tier.toLevel;
+                } else {
+                    break;
+                }
+            }
+            return verifiedLevel;
         };
 
         const getNextUpgradeTier = (currentUpgradeLevel, bonusConfig = DEFAULT_BONUS_CONFIG) => {
@@ -414,39 +430,8 @@
                 await updateDoc(doc(db, "users", memberDocId), { bonusDistributed: true });
             }
 
-            // Cek kelayakan upgrade otomatis untuk sponsor, upline penempatan (termasuk spillover), dan penerima upgrade berantai
-            const queue = [...new Set([sponsorCode, uplineCode].filter(c => c && c !== 'KREANOVA'))];
-            const processedUpgrades = [];
-            let safetyGuard = 0;
-
-            while (queue.length > 0 && safetyGuard < 50) {
-                const code = queue.shift();
-                const qCand = query(collection(db, "users"), where("referralCode", "==", code));
-                const snapCand = await getDocs(qCand);
-
-                for (const candDoc of snapCand.docs) {
-                    let keepChecking = true;
-                    let latestData = candDoc.data();
-
-                    while (keepChecking && safetyGuard < 50) {
-                        const res = await evaluateAndProcessUpgrade(candDoc.id, latestData, cfg);
-                        if (res && res.status === 'upgraded') {
-                            safetyGuard += 1;
-                            processedUpgrades.push(res);
-                            if (res.recipientCode && res.recipientCode !== 'KREANOVA' && !queue.includes(res.recipientCode)) {
-                                queue.push(res.recipientCode);
-                            }
-                            const refreshed = await getDoc(doc(db, "users", candDoc.id));
-                            latestData = refreshed.exists() ? refreshed.data() : null;
-                            if (!latestData) keepChecking = false;
-                        } else {
-                            keepChecking = false;
-                        }
-                    }
-                }
-            }
-
-            return processedUpgrades;
+            // Upgrade 50% tidak lagi dipotong otomatis saat aktivasi; member menekan sendiri tombol Upgrade di Portal Member sebelum WD terbuka.
+            return [];
         };
 
         const Toast = ({ message, type, onClose }) => {
@@ -1354,6 +1339,7 @@
                         await updateDoc(userRef, {
                             walletAvailable: currentWallet + refundAmount,
                             totalWithdrawn: Math.max(0, currentWithdrawn - refundAmount),
+                            activeWdQuota: Math.max(0, Number(userData.activeWdQuota || 0)) + refundAmount,
                             withdrawnLevels: nextWithdrawnLevels,
                             lastWithdrawnLevel: nextLastLevel
                         });
@@ -1678,7 +1664,7 @@
 
                                 <div className="bg-blue-500/10 border border-blue-500/30 text-blue-200 p-3.5 rounded-xl text-[11px] leading-relaxed flex items-start gap-2.5">
                                     <i className="fas fa-info-circle mt-0.5 text-blue-400"></i>
-                                    <p><strong>Aturan Naik Level & Spillover:</strong> Member naik level setelah 3 kaki langsung (<strong>KIRI, TENGAH, KANAN</strong>) terisi aktif termasuk <em>spillover</em>, dan target bonus level terpenuhi. Bonus sponsor dari member <em>spillover</em> tetap masuk sepenuhnya ke <strong>sponsor langsung</strong>, bukan upline penerima <em>spillover</em>.</p>
+                                    <p><strong>Aturan Naik Level & Spillover:</strong> Setelah 3 kaki langsung (<strong>KIRI, TENGAH, KANAN</strong>) terisi aktif termasuk <em>spillover</em> dan target bonus level terpenuhi, member menekan tombol <strong>Upgrade</strong> di Portal Member untuk memindahkan dana upgrade ke <em>Riwayat Dana Upgrade</em> dan membuka fitur <em>withdraw</em>. Bonus sponsor dari member <em>spillover</em> tetap masuk sepenuhnya ke <strong>sponsor langsung</strong>.</p>
                                 </div>
 
                                 <div className="flex flex-col sm:flex-row gap-3 pt-1">
