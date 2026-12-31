@@ -419,7 +419,27 @@
             );
         };
 
-        // --- HALAMAN LOGIN ---
+        // Helper salin teks ke clipboard (aman di dalam iframe)
+        const copyTextToClipboard = (text) => {
+            try {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                ta.setAttribute('readonly', '');
+                ta.style.position = 'fixed';
+                ta.style.top = '-9999px';
+                ta.style.left = '-9999px';
+                document.body.appendChild(ta);
+                ta.select();
+                ta.setSelectionRange(0, text.length);
+                const ok = document.execCommand('copy');
+                document.body.removeChild(ta);
+                return ok;
+            } catch (e) {
+                return false;
+            }
+        };
+
+        // --- HALAMAN LOGIN MEMBER ---
         const LoginPage = ({ onSwitchToRegister, backendError }) => {
             const [email, setEmail] = useState('');
             const [password, setPassword] = useState('');
@@ -427,6 +447,7 @@
             const [isLoading, setIsLoading] = useState(false);
             const [errorMsg, setErrorMsg] = useState('');
             const [infoMsg, setInfoMsg] = useState('');
+            const [isResetMode, setIsResetMode] = useState(false);
 
             const handleSubmit = async (e) => {
                 e.preventDefault();
@@ -434,66 +455,67 @@
                 setInfoMsg('');
 
                 if (!window.KreaNovaBackend) {
-                    setErrorMsg(backendError || 'Layanan Firebase belum siap. Coba muat ulang halaman.');
+                    setErrorMsg(backendError || 'Koneksi Firebase belum tersedia.');
+                    return;
+                }
+
+                const cleanEmail = email.trim().toLowerCase();
+                if (!cleanEmail) {
+                    setErrorMsg('Silakan masukkan alamat email Anda.');
                     return;
                 }
 
                 setIsLoading(true);
                 try {
-                    const { auth, signInWithEmailAndPassword } = window.KreaNovaBackend;
-                    await signInWithEmailAndPassword(auth, email.trim(), password);
-                } catch (err) {
-                    if (err.code === 'auth/invalid-credential' || err.code === 'auth/wrong-password' || err.code === 'auth/user-not-found') {
-                        setErrorMsg('Email atau kata sandi salah.');
-                    } else if (err.code === 'auth/invalid-email') {
-                        setErrorMsg('Format email tidak valid.');
+                    const { auth, signInWithEmailAndPassword, sendPasswordResetEmail } = window.KreaNovaBackend;
+                    if (isResetMode) {
+                        await sendPasswordResetEmail(auth, cleanEmail);
+                        setInfoMsg('Tautan reset kata sandi telah dikirim ke email Anda. Periksa kotak masuk atau folder spam.');
+                        setIsResetMode(false);
                     } else {
-                        setErrorMsg(err.message || 'Gagal masuk ke akun.');
+                        await signInWithEmailAndPassword(auth, cleanEmail, password);
+                    }
+                } catch (err) {
+                    const code = err?.code || '';
+                    if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+                        setErrorMsg('Email atau kata sandi salah.');
+                    } else if (code === 'auth/invalid-email') {
+                        setErrorMsg('Format alamat email tidak valid.');
+                    } else if (code === 'auth/too-many-requests') {
+                        setErrorMsg('Terlalu banyak percobaan gagal. Silakan coba beberapa saat lagi.');
+                    } else {
+                        setErrorMsg(err?.message || 'Gagal memproses permintaan. Silakan coba lagi.');
                     }
                 } finally {
                     setIsLoading(false);
                 }
             };
 
-            const handleForgotPassword = async () => {
-                setErrorMsg('');
-                setInfoMsg('');
-                if (!email.trim()) {
-                    setErrorMsg('Masukkan alamat email Anda terlebih dahulu untuk reset kata sandi.');
-                    return;
-                }
-                if (!window.KreaNovaBackend) {
-                    setErrorMsg(backendError || 'Layanan Firebase belum siap.');
-                    return;
-                }
-                try {
-                    const { auth, sendPasswordResetEmail } = window.KreaNovaBackend;
-                    await sendPasswordResetEmail(auth, email.trim());
-                    setInfoMsg('Tautan reset kata sandi telah dikirim ke email Anda.');
-                } catch (err) {
-                    setErrorMsg(err.message || 'Gagal mengirim email reset kata sandi.');
-                }
-            };
-
             return (
-                <div className="min-h-screen w-full bg-[#020617] flex items-center justify-center p-4 relative overflow-hidden">
-                    <div className="absolute -top-24 -left-24 w-72 h-72 bg-blue-600/10 rounded-full blur-3xl pointer-events-none"></div>
-                    <div className="absolute -bottom-24 -right-24 w-72 h-72 bg-amber-500/10 rounded-full blur-3xl pointer-events-none"></div>
-
-                    <div className="w-full max-w-sm bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-3xl p-7 shadow-2xl animate-fade-in relative z-10">
-                        <div className="flex flex-col items-center mb-7">
-                            <KreaNovaLogo size="lg" className="mb-4" />
-                            <h1 className="text-2xl font-extrabold text-white tracking-tight">KreaNova AI</h1>
-                            <p className="text-[11px] font-semibold text-slate-400 tracking-[0.22em] uppercase mt-1">Portal Member</p>
+                <div className="min-h-screen bg-[#020617] flex items-center justify-center p-4">
+                    <div className="w-full max-w-sm bg-[#0b1120] border border-slate-800/90 rounded-3xl p-7 shadow-2xl animate-fade-in">
+                        <div className="flex flex-col items-center mb-6">
+                            <KreaNovaLogo size="lg" />
+                            <h1 className="text-2xl font-extrabold text-white mt-3.5 tracking-tight">KreaNova AI</h1>
+                            <p className="text-[11px] font-semibold text-slate-400 tracking-[0.22em] uppercase mt-1">
+                                {isResetMode ? 'Reset Kata Sandi' : 'Portal Member'}
+                            </p>
                         </div>
 
+                        {backendError && (
+                            <div className="mb-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs leading-relaxed">
+                                <i className="fas fa-info-circle mr-1.5"></i>{backendError}
+                            </div>
+                        )}
+
                         {errorMsg && (
-                            <div className="mb-4 p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs text-center font-medium">
+                            <div className="mb-4 p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs font-semibold text-center">
                                 <i className="fas fa-exclamation-circle mr-1.5"></i>{errorMsg}
                             </div>
                         )}
+
                         {infoMsg && (
-                            <div className="mb-4 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs text-center font-medium">
+                            <div className="mb-4 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-semibold text-center">
                                 <i className="fas fa-check-circle mr-1.5"></i>{infoMsg}
                             </div>
                         )}
@@ -507,69 +529,88 @@
                                     autoComplete="username"
                                     value={email}
                                     onChange={(e) => setEmail(e.target.value)}
-                                    placeholder="Masukkan email..."
-                                    className="w-full bg-slate-950/90 border border-slate-800 focus:border-blue-500 text-white rounded-xl px-4 py-3 text-sm outline-none transition"
+                                    placeholder="nama@email.com"
+                                    className="w-full bg-[#020617] border border-slate-700/80 focus:border-blue-500 text-white rounded-xl px-4 py-3 text-sm outline-none transition"
                                 />
                             </div>
-                            <div>
-                                <div className="flex items-center justify-between mb-1.5">
-                                    <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Kata Sandi</label>
-                                    <button type="button" onClick={handleForgotPassword} className="text-[10px] font-semibold text-blue-400 hover:text-blue-300 transition">
-                                        Lupa Password?
-                                    </button>
+
+                            {!isResetMode && (
+                                <div>
+                                    <div className="flex items-center justify-between mb-1.5">
+                                        <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Kata Sandi</label>
+                                        <button
+                                            type="button"
+                                            onClick={() => { setIsResetMode(true); setErrorMsg(''); setInfoMsg(''); }}
+                                            className="text-[11px] font-semibold text-blue-400 hover:text-blue-300"
+                                        >
+                                            Lupa Password?
+                                        </button>
+                                    </div>
+                                    <div className="relative">
+                                        <input
+                                            type={showPassword ? 'text' : 'password'}
+                                            required
+                                            autoComplete="current-password"
+                                            value={password}
+                                            onChange={(e) => setPassword(e.target.value)}
+                                            placeholder="••••••••"
+                                            className="w-full bg-[#020617] border border-slate-700/80 focus:border-blue-500 text-white rounded-xl px-4 py-3 pr-11 text-sm outline-none transition"
+                                        />
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowPassword(!showPassword)}
+                                            aria-label="Tampilkan kata sandi"
+                                            className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-1"
+                                        >
+                                            <i className={`fas ${showPassword ? 'fa-eye' : 'fa-eye-slash'} text-sm`}></i>
+                                        </button>
+                                    </div>
                                 </div>
-                                <div className="relative">
-                                    <input
-                                        type={showPassword ? "text" : "password"}
-                                        required
-                                        autoComplete="current-password"
-                                        value={password}
-                                        onChange={(e) => setPassword(e.target.value)}
-                                        placeholder="••••••••"
-                                        className="w-full bg-slate-950/90 border border-slate-800 focus:border-blue-500 text-white rounded-xl px-4 py-3 pr-11 text-sm outline-none transition"
-                                    />
-                                    <button
-                                        type="button"
-                                        onClick={() => setShowPassword(!showPassword)}
-                                        className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white transition p-1"
-                                        aria-label="Tampilkan kata sandi"
-                                    >
-                                        <i className={`fas ${showPassword ? 'fa-eye' : 'fa-eye-slash'} text-sm`}></i>
-                                    </button>
-                                </div>
-                            </div>
+                            )}
 
                             <button
                                 type="submit"
                                 disabled={isLoading}
-                                className="w-full bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-500 hover:to-blue-400 disabled:opacity-50 text-white font-bold py-3.5 rounded-xl shadow-lg shadow-blue-600/20 transition-all active:scale-[0.99] mt-2"
+                                className="w-full bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold py-3.5 rounded-xl text-sm shadow-lg shadow-blue-600/20 transition"
                             >
-                                {isLoading ? <i className="fas fa-circle-notch fa-spin"></i> : 'Masuk ke Akun'}
+                                {isLoading ? <i className="fas fa-circle-notch fa-spin"></i> : (isResetMode ? 'Kirim Tautan Reset' : 'Masuk ke Akun')}
                             </button>
+
+                            {isResetMode && (
+                                <button
+                                    type="button"
+                                    onClick={() => { setIsResetMode(false); setErrorMsg(''); }}
+                                    className="w-full text-xs font-semibold text-slate-400 hover:text-white py-1.5 transition"
+                                >
+                                    Kembali ke Login
+                                </button>
+                            )}
                         </form>
 
-                        <div className="border-t border-slate-800 mt-6 pt-5 text-center">
-                            <p className="text-xs text-slate-400">
-                                Belum punya akun?{' '}
-                                <button type="button" onClick={onSwitchToRegister} className="text-amber-400 hover:text-amber-300 font-bold transition">
-                                    Daftar Sekarang
-                                </button>
-                            </p>
+                        <div className="mt-6 pt-5 border-t border-slate-800/80 text-center text-xs text-slate-400">
+                            Belum punya akun?{' '}
+                            <button
+                                type="button"
+                                onClick={onSwitchToRegister}
+                                className="font-bold text-amber-400 hover:text-amber-300 transition"
+                            >
+                                Daftar Sekarang
+                            </button>
                         </div>
                     </div>
                 </div>
             );
         };
 
-        // --- HALAMAN REGISTRASI (3 KAKI + SPILLOVER JALUR LUAR) ---
+        // --- HALAMAN REGISTRASI MEMBER ---
         const RegisterPage = ({ onSwitchToLogin, backendError }) => {
-            const [sponsorCode, setSponsorCode] = useState(getInitialRefFromUrl());
-            const [position, setPosition] = useState('AUTO');
             const [name, setName] = useState('');
             const [phone, setPhone] = useState('');
             const [email, setEmail] = useState('');
             const [password, setPassword] = useState('');
             const [showPassword, setShowPassword] = useState(false);
+            const [sponsor, setSponsor] = useState(getInitialRefFromUrl());
+            const [preferredLeg, setPreferredLeg] = useState('AUTO');
             const [isLoading, setIsLoading] = useState(false);
             const [errorMsg, setErrorMsg] = useState('');
 
@@ -578,7 +619,7 @@
                 setErrorMsg('');
 
                 if (!window.KreaNovaBackend) {
-                    setErrorMsg(backendError || 'Layanan Firebase belum siap. Coba muat ulang halaman.');
+                    setErrorMsg(backendError || 'Koneksi Firebase belum tersedia.');
                     return;
                 }
                 if (password.length < 6) {
@@ -588,32 +629,45 @@
 
                 setIsLoading(true);
                 try {
-                    const { auth, db, createUserWithEmailAndPassword, doc, setDoc, collection, query, where, getDocs, serverTimestamp } = window.KreaNovaBackend;
-                    const finalSponsor = (sponsorCode.trim() || 'KREANOVA').toUpperCase();
+                    const {
+                        auth, db, createUserWithEmailAndPassword,
+                        doc, setDoc, collection, query, where, getDocs, serverTimestamp
+                    } = window.KreaNovaBackend;
 
-                    let placement = { upline: finalSponsor, position: position === 'AUTO' ? 'KIRI' : position, level: 1 };
+                    const cleanEmail = email.trim().toLowerCase();
+                    const finalSponsor = (sponsor.trim() || 'KREANOVA').toUpperCase();
 
+                    // Pastikan kode sponsor valid jika bukan root KREANOVA
                     if (finalSponsor !== 'KREANOVA') {
-                        const qSponsor = query(collection(db, "users"), where("referralCode", "==", finalSponsor));
-                        const snapSponsor = await getDocs(qSponsor);
-                        if (snapSponsor.empty) {
-                            throw new Error(`Kode sponsor "${finalSponsor}" tidak ditemukan.`);
+                        const qSp = query(collection(db, "users"), where("referralCode", "==", finalSponsor));
+                        const snapSp = await getDocs(qSp);
+                        if (snapSp.empty) {
+                            throw new Error(`Kode referral sponsor "${finalSponsor}" tidak ditemukan.`);
                         }
-                        const sponsorLevel = await getNodeLevelByRefCode(finalSponsor);
-                        placement = await findAutoPlacement(finalSponsor, sponsorLevel, position);
                     }
 
-                    const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+                    const sponsorLevel = await getNodeLevelByRefCode(finalSponsor);
+                    let placement;
+                    if (finalSponsor === 'KREANOVA') {
+                        placement = {
+                            upline: 'KREANOVA',
+                            position: preferredLeg === 'AUTO' ? 'KIRI' : preferredLeg,
+                            level: 1
+                        };
+                    } else {
+                        placement = await findAutoPlacement(finalSponsor, sponsorLevel, preferredLeg);
+                    }
+
+                    const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
                     const uid = cred.user.uid;
                     const myRefCode = generateReferralCode();
                     const uniqueCode = Math.floor(100 + Math.random() * 900);
-                    const paymentAmount = REGISTRATION_FEE + uniqueCode;
 
                     await setDoc(doc(db, "users", uid), {
                         userId: uid,
                         name: name.trim(),
                         phone: phone.trim(),
-                        email: email.trim().toLowerCase(),
+                        email: cleanEmail,
                         referralCode: myRefCode,
                         sponsor: finalSponsor,
                         sponsorLeg: placement.position,
@@ -631,19 +685,20 @@
                         hasUpgraded: false,
                         bonusDistributed: false,
                         uniqueCode: uniqueCode,
-                        paymentAmount: paymentAmount,
+                        paymentAmount: REGISTRATION_FEE + uniqueCode,
                         createdAt: new Date().toISOString(),
                         createdAtServer: serverTimestamp()
                     });
                 } catch (err) {
-                    if (err.code === 'auth/email-already-in-use') {
-                        setErrorMsg('Email sudah terdaftar. Silakan masuk atau gunakan email lain.');
-                    } else if (err.code === 'auth/invalid-email') {
-                        setErrorMsg('Format email tidak valid.');
-                    } else if (err.code === 'auth/weak-password') {
-                        setErrorMsg('Kata sandi terlalu lemah (minimal 6 karakter).');
+                    const code = err?.code || '';
+                    if (code === 'auth/email-already-in-use') {
+                        setErrorMsg('Email ini sudah terdaftar. Silakan masuk atau gunakan email lain.');
+                    } else if (code === 'auth/invalid-email') {
+                        setErrorMsg('Format alamat email tidak valid.');
+                    } else if (code === 'auth/weak-password') {
+                        setErrorMsg('Kata sandi terlalu lemah. Gunakan minimal 6 karakter.');
                     } else {
-                        setErrorMsg(err.message || 'Pendaftaran gagal. Silakan coba lagi.');
+                        setErrorMsg(err?.message || 'Pendaftaran gagal. Silakan coba lagi.');
                     }
                 } finally {
                     setIsLoading(false);
@@ -651,50 +706,27 @@
             };
 
             return (
-                <div className="min-h-screen w-full bg-[#020617] flex items-center justify-center p-4 py-8 relative overflow-y-auto">
-                    <div className="w-full max-w-sm bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-3xl p-6 shadow-2xl animate-fade-in">
+                <div className="min-h-screen bg-[#020617] flex items-center justify-center p-4 py-8">
+                    <div className="w-full max-w-sm bg-[#0b1120] border border-slate-800/90 rounded-3xl p-6 shadow-2xl animate-fade-in">
                         <div className="flex flex-col items-center mb-5">
-                            <KreaNovaLogo size="md" className="mb-3" />
-                            <h1 className="text-xl font-extrabold text-white">Daftar Member Baru</h1>
-                            <p className="text-[11px] text-slate-400 mt-0.5">Registrasi awal {formatIDR(REGISTRATION_FEE)}</p>
+                            <KreaNovaLogo size="md" />
+                            <h1 className="text-xl font-extrabold text-white mt-2.5 tracking-tight">Daftar Member</h1>
+                            <p className="text-[11px] font-semibold text-slate-400 tracking-[0.2em] uppercase mt-0.5">KreaNova AI</p>
                         </div>
 
+                        {backendError && (
+                            <div className="mb-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs">
+                                <i className="fas fa-info-circle mr-1.5"></i>{backendError}
+                            </div>
+                        )}
+
                         {errorMsg && (
-                            <div className="mb-4 p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs text-center font-medium">
+                            <div className="mb-4 p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs font-semibold text-center">
                                 <i className="fas fa-exclamation-circle mr-1.5"></i>{errorMsg}
                             </div>
                         )}
 
-                        <form onSubmit={handleSubmit} className="space-y-3.5">
-                            <div className="grid grid-cols-2 gap-3">
-                                <div>
-                                    <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Kode Sponsor</label>
-                                    <input
-                                        type="text"
-                                        value={sponsorCode}
-                                        onChange={(e) => setSponsorCode(e.target.value.toUpperCase())}
-                                        placeholder="Opsional"
-                                        className="w-full bg-slate-950 border border-slate-800 focus:border-blue-500 text-amber-300 font-mono rounded-xl px-3 py-2.5 text-xs outline-none uppercase"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Posisi Kaki</label>
-                                    <select
-                                        value={position}
-                                        onChange={(e) => setPosition(e.target.value)}
-                                        className="w-full bg-slate-950 border border-slate-800 focus:border-blue-500 text-white rounded-xl px-3 py-2.5 text-xs outline-none"
-                                    >
-                                        <option value="AUTO">Otomatis</option>
-                                        <option value="KIRI">Kiri (Left)</option>
-                                        <option value="TENGAH">Tengah (Middle)</option>
-                                        <option value="KANAN">Kanan (Right)</option>
-                                    </select>
-                                </div>
-                            </div>
-                            <p className="text-[10px] text-slate-500 leading-relaxed">
-                                Mode <strong className="text-slate-300">Otomatis</strong> mengisi Kiri, Tengah, lalu Kanan. Pendaftar ke-4 dan seterusnya di-spillover khusus ke jalur kaki bagian luar.
-                            </p>
-
+                        <form onSubmit={handleSubmit} className="space-y-3">
                             <div>
                                 <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Nama Lengkap</label>
                                 <input
@@ -702,8 +734,8 @@
                                     required
                                     value={name}
                                     onChange={(e) => setName(e.target.value)}
-                                    placeholder="Masukkan nama lengkap"
-                                    className="w-full bg-slate-950 border border-slate-800 focus:border-blue-500 text-white rounded-xl px-4 py-2.5 text-sm outline-none"
+                                    placeholder="Nama sesuai KTP/rekening"
+                                    className="w-full bg-[#020617] border border-slate-700/80 focus:border-blue-500 text-white rounded-xl px-3.5 py-2.5 text-sm outline-none transition"
                                 />
                             </div>
                             <div>
@@ -713,8 +745,8 @@
                                     required
                                     value={phone}
                                     onChange={(e) => setPhone(e.target.value)}
-                                    placeholder="08..."
-                                    className="w-full bg-slate-950 border border-slate-800 focus:border-blue-500 text-white rounded-xl px-4 py-2.5 text-sm outline-none"
+                                    placeholder="08xxxxxxxxxx"
+                                    className="w-full bg-[#020617] border border-slate-700/80 focus:border-blue-500 text-white rounded-xl px-3.5 py-2.5 text-sm outline-none transition"
                                 />
                             </div>
                             <div>
@@ -726,48 +758,81 @@
                                     value={email}
                                     onChange={(e) => setEmail(e.target.value)}
                                     placeholder="nama@email.com"
-                                    className="w-full bg-slate-950 border border-slate-800 focus:border-blue-500 text-white rounded-xl px-4 py-2.5 text-sm outline-none"
+                                    className="w-full bg-[#020617] border border-slate-700/80 focus:border-blue-500 text-white rounded-xl px-3.5 py-2.5 text-sm outline-none transition"
                                 />
                             </div>
                             <div>
                                 <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Kata Sandi</label>
                                 <div className="relative">
                                     <input
-                                        type={showPassword ? "text" : "password"}
+                                        type={showPassword ? 'text' : 'password'}
                                         required
                                         minLength={6}
                                         autoComplete="new-password"
                                         value={password}
                                         onChange={(e) => setPassword(e.target.value)}
                                         placeholder="Minimal 6 karakter"
-                                        className="w-full bg-slate-950 border border-slate-800 focus:border-blue-500 text-white rounded-xl px-4 py-2.5 pr-10 text-sm outline-none"
+                                        className="w-full bg-[#020617] border border-slate-700/80 focus:border-blue-500 text-white rounded-xl px-3.5 py-2.5 pr-10 text-sm outline-none transition"
                                     />
                                     <button
                                         type="button"
                                         onClick={() => setShowPassword(!showPassword)}
+                                        aria-label="Tampilkan kata sandi"
                                         className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-1"
                                     >
                                         <i className={`fas ${showPassword ? 'fa-eye' : 'fa-eye-slash'} text-sm`}></i>
                                     </button>
                                 </div>
                             </div>
+                            <div className="grid grid-cols-2 gap-2.5">
+                                <div>
+                                    <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">ID Sponsor</label>
+                                    <input
+                                        type="text"
+                                        value={sponsor}
+                                        onChange={(e) => setSponsor(e.target.value.toUpperCase())}
+                                        placeholder="KREANOVA"
+                                        className="w-full bg-[#020617] border border-slate-700/80 focus:border-blue-500 text-amber-300 font-mono uppercase rounded-xl px-3 py-2.5 text-xs outline-none transition"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Posisi Kaki</label>
+                                    <select
+                                        value={preferredLeg}
+                                        onChange={(e) => setPreferredLeg(e.target.value)}
+                                        className="w-full bg-[#020617] border border-slate-700/80 focus:border-blue-500 text-white rounded-xl px-2.5 py-2.5 text-xs outline-none transition"
+                                    >
+                                        <option value="AUTO">Otomatis</option>
+                                        <option value="KIRI">Kiri (Left)</option>
+                                        <option value="TENGAH">Tengah (Middle)</option>
+                                        <option value="KANAN">Kanan (Right)</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-800 text-[11px] text-slate-300 flex items-center justify-between">
+                                <span>Biaya Registrasi Lisensi</span>
+                                <span className="font-extrabold text-amber-400">{formatIDR(REGISTRATION_FEE)} + kode unik</span>
+                            </div>
 
                             <button
                                 type="submit"
                                 disabled={isLoading}
-                                className="w-full bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-500 hover:to-blue-400 disabled:opacity-50 text-white font-bold py-3.5 rounded-xl shadow-lg mt-2 transition-all"
+                                className="w-full bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold py-3.5 rounded-xl text-sm shadow-lg shadow-blue-600/20 transition"
                             >
                                 {isLoading ? <i className="fas fa-circle-notch fa-spin"></i> : 'Daftar Sekarang'}
                             </button>
                         </form>
 
-                        <div className="border-t border-slate-800 mt-5 pt-4 text-center">
-                            <p className="text-xs text-slate-400">
-                                Sudah punya akun?{' '}
-                                <button type="button" onClick={onSwitchToLogin} className="text-amber-400 hover:text-amber-300 font-bold">
-                                    Masuk di sini
-                                </button>
-                            </p>
+                        <div className="mt-5 pt-4 border-t border-slate-800/80 text-center text-xs text-slate-400">
+                            Sudah punya akun?{' '}
+                            <button
+                                type="button"
+                                onClick={onSwitchToLogin}
+                                className="font-bold text-amber-400 hover:text-amber-300 transition"
+                            >
+                                Masuk di Sini
+                            </button>
                         </div>
                     </div>
                 </div>
@@ -776,86 +841,97 @@
 
         // --- HALAMAN MENUNGGU AKTIVASI ---
         const PendingPage = ({ user, onLogout }) => {
-            const [copied, setCopied] = useState(false);
-            const [paymentInfo, setPaymentInfo] = useState(null);
-            const totalPay = user?.paymentAmount || (REGISTRATION_FEE + (user?.uniqueCode || 0));
+            const [payment, setPayment] = useState(null);
+            const [copiedField, setCopiedField] = useState('');
 
             useEffect(() => {
                 if (!window.KreaNovaBackend) return;
-                const { db, doc, getDoc } = window.KreaNovaBackend;
-                getDoc(doc(db, "settings", "payment")).then((snap) => {
-                    if (snap.exists()) setPaymentInfo(snap.data());
-                }).catch(() => {});
+                const { db, doc, onSnapshot } = window.KreaNovaBackend;
+                const unsub = onSnapshot(doc(db, "settings", "payment"), (snap) => {
+                    if (snap.exists()) setPayment(snap.data());
+                }, () => {});
+                return () => unsub();
             }, []);
 
-            const copyText = (text) => {
-                try {
-                    const ta = document.createElement('textarea');
-                    ta.value = String(text);
-                    ta.style.position = 'fixed';
-                    ta.style.left = '-9999px';
-                    document.body.appendChild(ta);
-                    ta.select();
-                    document.execCommand('copy');
-                    document.body.removeChild(ta);
-                    setCopied(true);
-                    setTimeout(() => setCopied(false), 2000);
-                } catch {}
+            const totalAmount = user?.paymentAmount || (REGISTRATION_FEE + (user?.uniqueCode || 0));
+
+            const handleCopy = (val, key) => {
+                if (!val) return;
+                copyTextToClipboard(String(val));
+                setCopiedField(key);
+                setTimeout(() => setCopiedField(''), 2000);
             };
 
             return (
                 <div className="min-h-screen bg-[#020617] flex items-center justify-center p-4">
-                    <div className="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-3xl p-6 text-center shadow-2xl animate-fade-in">
-                        <div className="w-16 h-16 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-400 flex items-center justify-center mx-auto mb-4">
-                            <i className="fas fa-clock text-2xl"></i>
+                    <div className="w-full max-w-sm bg-[#0b1120] border border-slate-800 rounded-3xl p-6 shadow-2xl animate-fade-in space-y-4">
+                        <div className="flex flex-col items-center text-center">
+                            <KreaNovaLogo size="md" />
+                            <span className="mt-3 px-3 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px] font-extrabold uppercase tracking-wider">
+                                <i className="fas fa-clock mr-1.5"></i>Menunggu Aktivasi
+                            </span>
+                            <h1 className="text-lg font-extrabold text-white mt-2">Halo, {user?.name}</h1>
+                            <p className="text-xs text-slate-400 mt-1">
+                                Selesaikan transfer biaya registrasi agar Admin dapat mengaktifkan akun Anda.
+                            </p>
                         </div>
-                        <h2 className="text-xl font-extrabold text-white">Menunggu Aktivasi</h2>
-                        <p className="text-xs text-slate-400 mt-1">Halo <strong className="text-white">{user?.name}</strong>, selesaikan pembayaran registrasi untuk mengaktifkan akun Anda.</p>
 
-                        <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 my-5 text-left space-y-2.5 text-xs">
-                            <div className="flex justify-between">
-                                <span className="text-slate-400">ID Member</span>
-                                <span className="font-mono font-bold text-amber-400">{user?.referralCode}</span>
-                            </div>
-                            <div className="flex justify-between">
-                                <span className="text-slate-400">Posisi</span>
-                                <span className="font-bold text-white">{user?.position || '-'} (Lv {user?.level || 1})</span>
-                            </div>
-                            <div className="flex justify-between items-center border-t border-slate-800 pt-2.5">
-                                <span className="text-slate-400">Total Transfer</span>
-                                <button type="button" onClick={() => copyText(totalPay)} className="font-black text-lg text-emerald-400 flex items-center gap-1.5">
-                                    {formatIDR(totalPay)} <i className={`fas ${copied ? 'fa-check text-xs' : 'fa-copy text-xs text-slate-400'}`}></i>
-                                </button>
-                            </div>
-                            {paymentInfo ? (
-                                <div className="border-t border-slate-800 pt-2.5 text-[11px] text-slate-300 space-y-1">
-                                    {paymentInfo.bankName && <p>Bank: <strong>{paymentInfo.bankName}</strong></p>}
-                                    {paymentInfo.accountNumber && <p>No. Rek: <strong className="font-mono">{paymentInfo.accountNumber}</strong></p>}
-                                    {paymentInfo.accountHolder && <p>Atas Nama: <strong>{paymentInfo.accountHolder}</strong></p>}
-                                </div>
+                        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 text-center space-y-1.5">
+                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Total Transfer (Tepat hingga 3 digit)</p>
+                            <p className="text-2xl font-black text-amber-400 tracking-tight">{formatIDR(totalAmount)}</p>
+                            <p className="text-[10px] text-slate-500">
+                                Registrasi {formatIDR(REGISTRATION_FEE)} + Kode Unik {user?.uniqueCode || 0}
+                            </p>
+                            <button
+                                type="button"
+                                onClick={() => handleCopy(totalAmount, 'amount')}
+                                className="mt-2 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-bold transition"
+                            >
+                                <i className={`fas ${copiedField === 'amount' ? 'fa-check text-emerald-400' : 'fa-copy'} mr-1.5`}></i>
+                                {copiedField === 'amount' ? 'Nominal Disalin' : 'Salin Nominal'}
+                            </button>
+                        </div>
+
+                        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-2 text-xs">
+                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Rekening Tujuan</p>
+                            {payment && (payment.bankName || payment.accountNumber) ? (
+                                <>
+                                    <div className="flex justify-between">
+                                        <span className="text-slate-400">Bank / E-Wallet</span>
+                                        <span className="font-bold text-white">{payment.bankName || '-'}</span>
+                                    </div>
+                                    <div className="flex justify-between items-center">
+                                        <span className="text-slate-400">No. Rekening</span>
+                                        <button
+                                            type="button"
+                                            onClick={() => handleCopy(payment.accountNumber, 'rek')}
+                                            className="font-mono font-bold text-blue-400 hover:text-blue-300"
+                                        >
+                                            {payment.accountNumber || '-'} <i className={`fas ${copiedField === 'rek' ? 'fa-check text-emerald-400' : 'fa-copy'} ml-1`}></i>
+                                        </button>
+                                    </div>
+                                    <div className="flex justify-between">
+                                        <span className="text-slate-400">Atas Nama</span>
+                                        <span className="font-bold text-white">{payment.accountHolder || '-'}</span>
+                                    </div>
+                                </>
                             ) : (
-                                <p className="text-[11px] text-slate-400 border-t border-slate-800 pt-2.5">
-                                    Silakan hubungi sponsor (<strong className="text-white">{user?.sponsor || 'KREANOVA'}</strong>) atau Admin untuk detail rekening tujuan transfer.
-                                </p>
+                                <p className="text-slate-400 text-[11px]">Hubungi sponsor atau admin untuk mendapatkan nomor rekening pembayaran.</p>
                             )}
                         </div>
 
-                        <div className="space-y-2.5">
-                            <button
-                                type="button"
-                                onClick={() => window.location.reload()}
-                                className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-3 rounded-xl text-sm transition"
-                            >
-                                <i className="fas fa-rotate-right mr-2"></i>Cek Status Aktivasi
-                            </button>
-                            <button
-                                type="button"
-                                onClick={onLogout}
-                                className="w-full bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold py-3 rounded-xl text-sm transition"
-                            >
-                                Keluar
-                            </button>
+                        <div className="bg-slate-900/60 border border-slate-800/80 rounded-2xl p-3.5 text-[11px] space-y-1 text-slate-400">
+                            <div className="flex justify-between"><span>ID Referral Anda</span><span className="font-mono font-bold text-white">{user?.referralCode}</span></div>
+                            <div className="flex justify-between"><span>Sponsor / Posisi</span><span className="font-bold text-slate-200">{user?.sponsor} · {user?.position} (Lv {user?.level || 1})</span></div>
                         </div>
+
+                        <button
+                            type="button"
+                            onClick={onLogout}
+                            className="w-full bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/30 font-bold py-3 rounded-xl text-xs transition"
+                        >
+                            <i className="fas fa-sign-out-alt mr-1.5"></i>Keluar
+                        </button>
                     </div>
                 </div>
             );
@@ -863,510 +939,449 @@
 
         // --- HALAMAN BERANDA (DASHBOARD) ---
         const Dashboard = ({ user }) => {
-            const [copied, setCopied] = useState(false);
-            const [walletBalance, setWalletBalance] = useState(user?.walletAvailable || 0);
-            const [stats, setStats] = useState({
+            const [activeLegs, setActiveLegs] = useState({ KIRI: false, TENGAH: false, KANAN: false });
+            const [sponsorStats, setSponsorStats] = useState({
+                total: 0,
+                active: 0,
                 left: 0,
                 middle: 0,
-                right: 0,
-                total: 0,
-                activeSponsor: 0,
-                level: user?.level || 0,
-                filledActiveLegs: 0,
-                missingLegs: ['KIRI', 'TENGAH', 'KANAN'],
-                isThreeLegsFull: false,
-                hasUpgraded: Boolean(user?.hasUpgraded) || ((user?.upgradeContributionTotal || 0) >= UPGRADE_FEE_AMOUNT),
-                bonusUpgradeReceived: user?.bonusUpgradeTotal || 0,
-                upgradeContribution: user?.upgradeContributionTotal || 0,
-                remainingUpgradeFee: Math.max(0, UPGRADE_FEE_AMOUNT - (user?.upgradeContributionTotal || 0)),
-                upgradedGen2Count: user?.upgradeReceivedCount || 0,
-                upgradeRecipient: user?.upgradeRecipient || ''
+                right: 0
             });
-            
-            const [showWdModal, setShowWdModal] = useState(false);
+            const [withdrawals, setWithdrawals] = useState([]);
+            const [copiedRef, setCopiedRef] = useState(false);
+            const [showWithdrawModal, setShowWithdrawModal] = useState(false);
             const [wdAmount, setWdAmount] = useState('');
-            const [bankName, setBankName] = useState(user?.bankName || '');
-            const [bankAccount, setBankAccount] = useState(user?.bankAccount || '');
-            const [wdStatus, setWdStatus] = useState({ type: '', text: '' });
-            const [isWdSubmitting, setIsWdSubmitting] = useState(false);
-            const [isUpgrading, setIsUpgrading] = useState(false);
-            
-            const [wdHistory, setWdHistory] = useState([]);
-
-            const baseDomain = "https://krea-nova-ai.vercel.app/";
-            const fullLink = `${baseDomain}?ref=${user?.referralCode || ''}`;
-            
-            const shareText = `🚀 *KreaNova AI* - Solusi Teknologi Cerdas!\n\nDapatkan akses ke tools AI eksklusif dan bangun sumber penghasilan pasif Anda bersama kami.\n\n✅ Modul AI Lengkap\n✅ Komunitas Solid\n✅ Potensi Income Tanpa Batas\n\nDaftar sekarang melalui link resmi:\n${fullLink}`;
+            const [wdBankName, setWdBankName] = useState(user?.bankName || '');
+            const [wdBankAccount, setWdBankAccount] = useState(user?.bankAccount || '');
+            const [wdBusy, setWdBusy] = useState(false);
+            const [wdMsg, setWdMsg] = useState({ type: '', text: '' });
 
             useEffect(() => {
-                if (typeof user?.walletAvailable === 'number') {
-                    setWalletBalance(user.walletAvailable);
-                }
-            }, [user?.walletAvailable]);
+                setWdBankName(user?.bankName || '');
+                setWdBankAccount(user?.bankAccount || '');
+            }, [user?.bankName, user?.bankAccount]);
 
-            const loadStats = useCallback(async (isMountedRef = { current: true }) => {
+            const fetchStats = useCallback(async () => {
                 if (!window.KreaNovaBackend || !user?.referralCode) return;
+                const { db, collection, query, where, getDocs } = window.KreaNovaBackend;
+                const myCode = user.referralCode.trim().toUpperCase();
+
                 try {
-                    const { db, doc, getDoc, collection, query, where, getDocs } = window.KreaNovaBackend;
-                    const [meSnap, snap, snapLegs] = await Promise.all([
-                        user?.userId ? getDoc(doc(db, "users", user.userId)) : Promise.resolve(null),
-                        getDocs(query(collection(db, "users"), where("sponsor", "==", user.referralCode))),
-                        getDocs(query(collection(db, "users"), where("upline", "==", user.referralCode)))
-                    ]);
-
-                    const meData = (meSnap && meSnap.exists()) ? meSnap.data() : user;
-
-                    let left = 0, middle = 0, right = 0;
-                    let activeTotal = 0;
-                    snap.forEach(docSnap => {
-                        const data = docSnap.data();
-                        const leg = data.sponsorLeg || data.position;
-                        if (leg === 'KIRI') {
-                            left++;
-                            if (data.status === 'ACTIVE') activeTotal++;
-                        }
-                        if (leg === 'TENGAH') {
-                            middle++;
-                            if (data.status === 'ACTIVE') activeTotal++;
-                        }
-                        if (leg === 'KANAN') {
-                            right++;
-                            if (data.status === 'ACTIVE') activeTotal++;
-                        }
-                    });
-
-                    // Cek kelengkapan 3 kaki langsung yang berstatus ACTIVE di bawah akun ini
-                    const activeLegs = { KIRI: false, TENGAH: false, KANAN: false };
-                    snapLegs.forEach(docSnap => {
-                        const data = docSnap.data();
+                    // 1. Cek status 3 kaki langsung di bawah user
+                    const qLegs = query(collection(db, "users"), where("upline", "==", myCode));
+                    const snapLegs = await getDocs(qLegs);
+                    const legs = { KIRI: false, TENGAH: false, KANAN: false };
+                    snapLegs.forEach((d) => {
+                        const data = d.data();
                         if (data.status === 'ACTIVE') {
                             const pos = (data.position || '').trim().toUpperCase();
-                            if (pos === 'KIRI' || pos === 'TENGAH' || pos === 'KANAN') {
-                                activeLegs[pos] = true;
-                            }
+                            if (pos === 'KIRI' || pos === 'TENGAH' || pos === 'KANAN') legs[pos] = true;
                         }
                     });
-                    const missingLegs = ['KIRI', 'TENGAH', 'KANAN'].filter(pos => !activeLegs[pos]);
-                    const filledActiveLegs = UPGRADE_REQUIRED_LEGS - missingLegs.length;
-                    const isThreeLegsFull = filledActiveLegs === UPGRADE_REQUIRED_LEGS;
+                    setActiveLegs(legs);
 
-                    const myLevel = (typeof meData?.level === 'number' && meData.level >= 1)
-                        ? meData.level
-                        : await getNodeLevelByRefCode(user.referralCode);
-
-                    const upgradeContribution = meData?.upgradeContributionTotal || 0;
-                    const hasUpgraded = meData?.hasUpgraded === true || upgradeContribution >= UPGRADE_FEE_AMOUNT;
-                    const remainingUpgradeFee = Math.max(0, UPGRADE_FEE_AMOUNT - upgradeContribution);
-                    const freshWallet = meData?.walletAvailable || 0;
-
-                    if (isMountedRef.current) {
-                        setWalletBalance(freshWallet);
-                        if (user) user.walletAvailable = freshWallet;
-                        setStats({
-                            left,
-                            middle,
-                            right,
-                            total: left + middle + right,
-                            activeSponsor: activeTotal,
-                            level: myLevel,
-                            filledActiveLegs,
-                            missingLegs,
-                            isThreeLegsFull,
-                            hasUpgraded,
-                            bonusUpgradeReceived: meData?.bonusUpgradeTotal || 0,
-                            upgradeContribution,
-                            remainingUpgradeFee,
-                            upgradedGen2Count: meData?.upgradeReceivedCount || 0,
-                            upgradeRecipient: meData?.upgradeRecipient || ''
-                        });
-                    }
-                } catch(e) { console.error("Error fetching live stats:", e); }
-            }, [user?.referralCode, user?.userId]);
+                    // 2. Hitung referral langsung
+                    const qSp = query(collection(db, "users"), where("sponsor", "==", myCode));
+                    const snapSp = await getDocs(qSp);
+                    let total = 0, active = 0, left = 0, middle = 0, right = 0;
+                    snapSp.forEach((d) => {
+                        const data = d.data();
+                        total++;
+                        const leg = (data.sponsorLeg || data.position || '').trim().toUpperCase();
+                        if (leg === 'KIRI') left++;
+                        if (leg === 'TENGAH') middle++;
+                        if (leg === 'KANAN') right++;
+                        if (data.status === 'ACTIVE') active++;
+                    });
+                    setSponsorStats({ total, active, left, middle, right });
+                } catch (err) {
+                    console.error("Error fetching dashboard stats:", err);
+                }
+            }, [user?.referralCode]);
 
             useEffect(() => {
-                const isMountedRef = { current: true };
-                loadStats(isMountedRef);
-                return () => { isMountedRef.current = false; };
-            }, [loadStats]);
+                fetchStats();
+            }, [fetchStats]);
 
             useEffect(() => {
                 if (!window.KreaNovaBackend || !user?.userId) return;
                 const { db, collection, query, where, onSnapshot } = window.KreaNovaBackend;
-                const q = query(collection(db, "withdrawals"), where("userId", "==", user.userId));
-                const unsub = onSnapshot(q, (snapshot) => {
-                    const list = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+                const qWd = query(collection(db, "withdrawals"), where("userId", "==", user.userId));
+                const unsub = onSnapshot(qWd, (snap) => {
+                    const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
                     list.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
-                    setWdHistory(list);
-                }, (err) => console.error("Error fetching withdrawals:", err));
+                    setWithdrawals(list);
+                }, (err) => console.error("Error loading withdrawals:", err));
                 return () => unsub();
             }, [user?.userId]);
 
-            const handleCopy = () => {
+            const prevPaid = user?.upgradeContributionTotal || 0;
+            const isUpgraded = Boolean(user?.hasUpgraded === true || prevPaid >= UPGRADE_FEE_AMOUNT);
+            const remainingUpgradeFee = Math.max(0, UPGRADE_FEE_AMOUNT - prevPaid);
+            const activeLegCount = (activeLegs.KIRI ? 1 : 0) + (activeLegs.TENGAH ? 1 : 0) + (activeLegs.KANAN ? 1 : 0);
+            const missingLegs = ['KIRI', 'TENGAH', 'KANAN'].filter((l) => !activeLegs[l]);
+            const legsFull = activeLegCount === UPGRADE_REQUIRED_LEGS;
+            const sponsorBonusEarned = sponsorStats.active * SPONSOR_BONUS_AMOUNT;
+            const bonusEnough = sponsorBonusEarned >= UPGRADE_REQUIRED_SPONSOR_BONUS;
+            const walletBalance = Number(user?.walletAvailable) || 0;
+
+            const referralLink = (() => {
                 try {
-                    const textArea = document.createElement("textarea");
-                    textArea.value = fullLink;
-                    textArea.style.position = "fixed";
-                    textArea.style.left = "-9999px";
-                    document.body.appendChild(textArea);
-                    textArea.focus();
-                    textArea.select();
-                    document.execCommand('copy');
-                    document.body.removeChild(textArea);
-                    setCopied(true);
-                    setTimeout(() => setCopied(false), 2000);
-                } catch (err) {
-                    console.error("Copy failed:", err);
+                    const base = window.location.protocol.startsWith('http')
+                        ? `${window.location.origin}${window.location.pathname}`
+                        : 'https://kreanova.vercel.app/';
+                    return `${base}?ref=${encodeURIComponent(user?.referralCode || '')}`;
+                } catch {
+                    return `?ref=${user?.referralCode || ''}`;
                 }
+            })();
+
+            const handleCopyReferral = () => {
+                copyTextToClipboard(referralLink);
+                setCopiedRef(true);
+                setTimeout(() => setCopiedRef(false), 2000);
             };
 
-            const handleShare = () => {
-                if (navigator.share) {
-                    navigator.share({ text: shareText }).catch(console.error);
-                } else {
-                    window.open(`https://wa.me/?text=${encodeURIComponent(shareText)}`, '_blank', 'noopener,noreferrer');
-                }
-            };
-
-            // Menjalankan upgrade 20% ke upline kedua jika member sudah memenuhi syarat namun belum ter-upgrade otomatis
             const handleManualUpgrade = async () => {
-                setIsUpgrading(true);
-                setWdStatus({ type: '', text: '' });
+                setWdMsg({ type: '', text: '' });
+                setWdBusy(true);
                 try {
-                    const result = await evaluateAndProcessUpgrade(user?.referralCode);
-                    if (result.upgraded) {
-                        setWalletBalance(result.newWallet);
-                        if (user) {
-                            user.walletAvailable = result.newWallet;
-                            user.hasUpgraded = true;
-                        }
-                        await loadStats();
-                        setWdStatus({
-                            type: 'success',
-                            text: `Upgrade berhasil! ${formatIDR(result.feeToPay)} (20%) disalurkan ke upline ${result.recipientCode}. Fitur Tarik Dana kini terbuka.`
-                        });
-                    } else if (result.alreadyUpgraded) {
-                        await loadStats();
-                        setWdStatus({ type: 'success', text: 'Akun Anda sudah berstatus upgrade. Silakan lanjutkan penarikan.' });
-                    } else if (result.reason === 'LEGS_NOT_FULL') {
-                        setWdStatus({ type: 'error', text: 'Syarat belum terpenuhi: 3 kaki aktif (Kiri, Tengah, Kanan) belum terisi penuh.' });
-                    } else if (result.reason === 'BONUS_NOT_ENOUGH') {
-                        setWdStatus({ type: 'error', text: `Syarat belum terpenuhi: Bonus sponsor minimal ${formatIDR(UPGRADE_REQUIRED_SPONSOR_BONUS)}.` });
-                    } else if (result.reason === 'INSUFFICIENT_WALLET') {
-                        setWdStatus({ type: 'error', text: `Saldo tersedia tidak mencukupi untuk biaya upgrade ${formatIDR(result.feeToPay)}.` });
+                    const res = await evaluateAndProcessUpgrade(user.referralCode);
+                    if (res?.upgraded) {
+                        setWdMsg({ type: 'success', text: `Upgrade 20% (${formatIDR(res.feeToPay)}) berhasil disalurkan ke ${res.recipientCode}! Penarikan kini terbuka.` });
+                        fetchStats();
+                    } else if (res?.alreadyUpgraded) {
+                        setWdMsg({ type: 'success', text: 'Akun Anda sudah berstatus upgrade.' });
+                    } else if (res?.reason === 'INSUFFICIENT_WALLET') {
+                        setWdMsg({ type: 'error', text: `Saldo tersedia belum cukup. Dibutuhkan ${formatIDR(res.feeToPay)}.` });
+                    } else if (res?.reason === 'LEGS_NOT_FULL') {
+                        setWdMsg({ type: 'error', text: 'Pastikan 3 kaki langsung (KIRI, TENGAH, KANAN) semuanya sudah ACTIVE.' });
+                    } else if (res?.reason === 'BONUS_NOT_ENOUGH') {
+                        setWdMsg({ type: 'error', text: `Bonus sponsor minimal ${formatIDR(UPGRADE_REQUIRED_SPONSOR_BONUS)} (3 referral langsung ACTIVE).` });
                     } else {
-                        setWdStatus({ type: 'error', text: 'Gagal memproses upgrade. Silakan hubungi Admin.' });
+                        setWdMsg({ type: 'error', text: 'Syarat upgrade belum terpenuhi.' });
                     }
-                } catch (error) {
-                    setWdStatus({ type: 'error', text: 'Gagal memproses upgrade: ' + error.message });
+                } catch (err) {
+                    setWdMsg({ type: 'error', text: 'Gagal memproses upgrade: ' + err.message });
                 } finally {
-                    setIsUpgrading(false);
+                    setWdBusy(false);
                 }
             };
 
             const handleWithdrawSubmit = async (e) => {
                 e.preventDefault();
-                const amount = parseInt(wdAmount, 10);
+                setWdMsg({ type: '', text: '' });
+                if (!window.KreaNovaBackend || !user?.userId) return;
 
-                if (!stats.hasUpgraded) {
-                    setWdStatus({
-                        type: 'error',
-                        text: `Penarikan belum dapat dilakukan. Pastikan full ${UPGRADE_REQUIRED_LEGS} kaki aktif, bonus sponsor minimal ${formatIDR(UPGRADE_REQUIRED_SPONSOR_BONUS)}, dan selesaikan upgrade ${Math.round(UPGRADE_RATE * 100)}% (${formatIDR(UPGRADE_FEE_AMOUNT)}).`
-                    });
+                const numAmount = Math.floor(Number(wdAmount) || 0);
+                if (numAmount < 10000) {
+                    setWdMsg({ type: 'error', text: 'Minimal penarikan adalah Rp 10.000.' });
                     return;
                 }
-                if (isNaN(amount) || amount < 80000) {
-                    setWdStatus({ type: 'error', text: 'Minimal penarikan adalah Rp 80.000!' });
+                if (numAmount > walletBalance) {
+                    setWdMsg({ type: 'error', text: 'Nominal melebihi saldo tersedia.' });
                     return;
                 }
-                if (amount > walletBalance) {
-                    setWdStatus({ type: 'error', text: 'Saldo Anda tidak mencukupi!' });
-                    return;
-                }
-                if (!bankName.trim() || !bankAccount.trim()) {
-                    setWdStatus({ type: 'error', text: 'Mohon lengkapi Nama Bank dan Nomor Rekening!' });
+                if (!wdBankName.trim() || !wdBankAccount.trim()) {
+                    setWdMsg({ type: 'error', text: 'Lengkapi nama bank dan nomor rekening tujuan.' });
                     return;
                 }
 
-                setIsWdSubmitting(true);
-                setWdStatus({ type: '', text: '' });
-
+                setWdBusy(true);
                 try {
-                    const { db, doc, setDoc, updateDoc } = window.KreaNovaBackend;
-                    
-                    const wdId = "WD" + Date.now();
-                    await setDoc(doc(db, "withdrawals", wdId), {
-                        id: wdId,
-                        userId: user.userId,
-                        referralCode: user.referralCode,
-                        name: user.name,
-                        amount: amount,
-                        bankName: bankName,
-                        bankAccount: bankAccount,
-                        status: 'PENDING',
-                        createdAt: new Date().toISOString()
+                    const { db, doc, collection, runTransaction } = window.KreaNovaBackend;
+                    const userRef = doc(db, "users", user.userId);
+                    const wdRef = doc(collection(db, "withdrawals"));
+
+                    await runTransaction(db, async (tx) => {
+                        const uSnap = await tx.get(userRef);
+                        if (!uSnap.exists()) throw new Error('Data akun tidak ditemukan.');
+                        const uData = uSnap.data();
+                        const paid = uData.upgradeContributionTotal || 0;
+                        if (!(uData.hasUpgraded === true || paid >= UPGRADE_FEE_AMOUNT)) {
+                            throw new Error('Akun belum menyelesaikan upgrade 20%.');
+                        }
+                        const bal = Number(uData.walletAvailable) || 0;
+                        if (bal < numAmount) throw new Error('Saldo tersedia tidak mencukupi.');
+
+                        tx.update(userRef, {
+                            walletAvailable: bal - numAmount,
+                            bankName: wdBankName.trim(),
+                            bankAccount: wdBankAccount.trim()
+                        });
+                        tx.set(wdRef, {
+                            userId: user.userId,
+                            name: uData.name || user.name || '',
+                            referralCode: uData.referralCode || user.referralCode || '',
+                            amount: numAmount,
+                            bankName: wdBankName.trim(),
+                            bankAccount: wdBankAccount.trim(),
+                            status: 'PENDING',
+                            createdAt: new Date().toISOString()
+                        });
                     });
 
-                    const updatedWallet = walletBalance - amount;
-                    await updateDoc(doc(db, "users", user.userId), {
-                        walletAvailable: updatedWallet,
-                        bankName: bankName,
-                        bankAccount: bankAccount
-                    });
-
-                    setWdStatus({ type: 'success', text: 'Berhasil! Permintaan Tarik Dana telah dikirim ke Admin.' });
-                    
-                    setWalletBalance(updatedWallet);
-                    user.walletAvailable = updatedWallet;
-                    user.bankName = bankName;
-                    user.bankAccount = bankAccount;
-
-                    setTimeout(() => {
-                        setShowWdModal(false);
-                        setWdStatus({ type: '', text: '' });
-                        setWdAmount('');
-                    }, 2500);
-
-                } catch (error) {
-                    setWdStatus({ type: 'error', text: 'Gagal mengajukan penarikan: ' + error.message });
+                    setWdAmount('');
+                    setWdMsg({ type: 'success', text: `Pengajuan penarikan ${formatIDR(numAmount)} berhasil dikirim dan menunggu persetujuan admin.` });
+                } catch (err) {
+                    setWdMsg({ type: 'error', text: err?.message || 'Gagal mengajukan penarikan.' });
                 } finally {
-                    setIsWdSubmitting(false);
+                    setWdBusy(false);
                 }
             };
 
-            const totalBonusSponsor = stats.activeSponsor * SPONSOR_BONUS_AMOUNT;
-            const isSponsorBonusMet = totalBonusSponsor >= UPGRADE_REQUIRED_SPONSOR_BONUS;
-            const isEligibleToUpgrade = !stats.hasUpgraded && stats.isThreeLegsFull && isSponsorBonusMet;
-            const totalKomisiBulanIni = Math.max(0, totalBonusSponsor - stats.upgradeContribution) + stats.bonusUpgradeReceived;
-
             return (
-                <div className="p-4 pb-28 animate-fade-in">
-                    {/* Sapaan Member */}
-                    <div className="mb-4 flex items-center justify-between">
-                        <div>
-                            <p className="text-xs text-slate-500 font-medium">Selamat datang kembali,</p>
-                            <h2 className="text-lg font-extrabold text-[#113f28]">{user?.name || 'Member'}</h2>
-                        </div>
-                        <span className="bg-emerald-100 text-[#113f28] text-[10px] font-extrabold px-3 py-1 rounded-full border border-emerald-200">
-                            ID: {user?.referralCode} {stats.level ? `· LV ${stats.level}` : ''}
-                        </span>
-                    </div>
-
-                    {/* Kartu Saldo Tersedia */}
-                    <div className="bg-[#297839] rounded-3xl p-6 mb-6 text-white shadow-2xl relative overflow-hidden flex justify-between items-center">
-                        <div>
-                            <p className="text-xs uppercase font-bold text-green-100 tracking-wider mb-2 relative z-10">Saldo Tersedia</p>
-                            <h3 className="text-3xl sm:text-4xl font-black relative z-10 text-white drop-shadow-md">{formatIDR(walletBalance)}</h3>
-                        </div>
-                        <button onClick={() => { setWdStatus({ type: '', text: '' }); setShowWdModal(true); }} className="relative z-10 bg-white/20 hover:bg-white/30 backdrop-blur-sm border border-white/40 px-4 py-3 rounded-2xl flex flex-col items-center justify-center transition-all shadow-lg active:scale-95">
-                            <i className={`fas ${stats.hasUpgraded ? 'fa-hand-holding-dollar' : 'fa-lock'} text-2xl mb-1`}></i>
-                            <span className="text-[10px] font-bold uppercase tracking-wider mt-1">Tarik Dana</span>
-                        </button>
-                        <div className="absolute right-0 bottom-0 opacity-10 transform translate-x-1/4 translate-y-1/4 pointer-events-none">
-                            <i className="fas fa-wallet text-9xl"></i>
-                        </div>
-                    </div>
-
-                    {/* Grid Statistik */}
-                    <div className="grid grid-cols-2 gap-3 mb-6">
-                        <div className="bg-white p-4 rounded-3xl text-[#113f28] shadow-sm border border-slate-200 flex flex-col justify-center">
-                            <div className="flex items-center gap-3 mb-3">
-                                <div className="w-8 h-8 bg-[#113f28] text-white rounded-full flex items-center justify-center shadow"><i className="fas fa-chart-line text-sm"></i></div>
-                                <p className="text-[10px] font-bold leading-tight">Total Komisi<br/>Bersih</p>
-                            </div>
-                            <p className="font-black text-sm pl-1 mb-1">{formatIDR(totalKomisiBulanIni)}</p>
-                            <p className="text-[9px] text-slate-500 pl-1 border-t border-slate-100 pt-1 font-semibold">Sponsor + Upgrade</p>
-                        </div>
-
-                        <div className="bg-white p-4 rounded-3xl text-[#113f28] shadow-sm border border-slate-200 flex flex-col justify-center">
-                            <div className="flex items-center gap-3 mb-3">
-                                <div className="w-8 h-8 bg-[#113f28] text-white rounded-full flex items-center justify-center shadow"><i className="fas fa-coins text-sm"></i></div>
-                                <p className="text-[10px] font-bold leading-tight">Bonus<br/>Sponsor (40%)</p>
-                            </div>
-                            <p className="font-black text-sm pl-1 mb-1">{formatIDR(totalBonusSponsor)}</p>
-                            <p className="text-[9px] text-slate-500 pl-1 border-t border-slate-100 pt-1 font-semibold">{stats.activeSponsor} Member Aktif</p>
-                        </div>
-
-                        <div className="bg-white p-4 rounded-3xl text-[#113f28] shadow-sm border border-slate-200 flex flex-col justify-center">
-                            <div className="flex items-center gap-3 mb-3">
-                                <div className="w-8 h-8 bg-[#113f28] text-white rounded-full flex items-center justify-center shadow"><i className="fas fa-users text-sm"></i></div>
-                                <p className="text-[10px] font-bold leading-tight">Jumlah<br/>Referral</p>
-                            </div>
-                            <p className="font-black text-sm pl-1 mb-1">{stats.total} Orang</p>
-                            <div className="text-[9px] text-slate-600 pl-1 mt-0.5 font-semibold space-y-0.5 border-t border-slate-100 pt-1">
-                                <p>Kiri : {stats.left} · Tengah : {stats.middle}</p>
-                                <p>Kanan : {stats.right}</p>
+                <div className="p-4 pb-28 animate-fade-in space-y-4">
+                    {/* Kartu Profil & Saldo */}
+                    <div className="bg-gradient-to-br from-[#113f28] to-[#1b5e3c] text-white rounded-3xl p-5 shadow-xl relative overflow-hidden">
+                        <div className="flex items-start justify-between gap-2 mb-4">
+                            <div className="min-w-0">
+                                <p className="text-[11px] text-green-200 font-medium">Selamat datang,</p>
+                                <h2 className="text-lg font-extrabold truncate">{user?.name}</h2>
+                                <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                    <span className="text-[9px] font-mono font-bold bg-white/15 px-2 py-0.5 rounded-full">ID: {user?.referralCode}</span>
+                                    <span className="text-[9px] font-bold bg-amber-400/20 text-amber-200 px-2 py-0.5 rounded-full">LV {user?.level || 1}</span>
+                                    {isUpgraded && (
+                                        <span className="text-[9px] font-bold bg-emerald-400/25 text-emerald-100 px-2 py-0.5 rounded-full">
+                                            <i className="fas fa-check-circle mr-1"></i>UPGRADED
+                                        </span>
+                                    )}
+                                </div>
                             </div>
                         </div>
 
-                        <div className="bg-white p-4 rounded-3xl text-[#113f28] shadow-sm border border-slate-200 flex flex-col justify-center">
-                             <div className="flex items-center gap-3 mb-3">
-                                 <div className="w-8 h-8 bg-[#113f28] text-white rounded-full flex items-center justify-center shadow"><i className="fas fa-medal text-sm"></i></div>
-                                 <p className="text-[10px] font-bold leading-tight">Bonus<br/>Upgrade</p>
-                             </div>
-                             <p className="font-black text-sm pl-1 mb-1">{formatIDR(stats.bonusUpgradeReceived)}</p>
-                             <div className="text-[9px] text-slate-600 pl-1 mt-0.5 font-semibold space-y-0.5 border-t border-slate-100 pt-1">
-                                 {stats.hasUpgraded ? (
-                                     <>
-                                         <p className="text-emerald-600">Status : Sudah Upgrade</p>
-                                         <p>Diterima : {stats.upgradedGen2Count} Leader</p>
-                                     </>
-                                 ) : (
-                                     <>
-                                         <p className="text-amber-600">Status : Belum Upgrade</p>
-                                         <p>Kaki Aktif : {stats.filledActiveLegs}/{UPGRADE_REQUIRED_LEGS} · WD Terkunci</p>
-                                     </>
-                                 )}
-                             </div>
-                        </div>
-                    </div>
-
-                    {/* Kartu Link Referral */}
-                    <div className="bg-white rounded-3xl p-5 shadow-sm border border-slate-200 mb-6">
-                        <div className="flex items-center justify-between mb-2">
-                            <h4 className="text-xs font-extrabold text-[#113f28] uppercase tracking-wider">
-                                <i className="fas fa-link mr-1.5 text-[#297839]"></i>Link Referral Anda
-                            </h4>
-                        </div>
-                        <div className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-[11px] text-slate-600 font-mono truncate mb-3">
-                            {fullLink}
-                        </div>
-                        <div className="grid grid-cols-2 gap-2.5">
-                            <button onClick={handleCopy} className="bg-[#113f28] hover:bg-[#185236] text-white font-bold py-2.5 rounded-xl text-xs transition flex items-center justify-center gap-1.5">
-                                <i className={`fas ${copied ? 'fa-check' : 'fa-copy'}`}></i>
-                                {copied ? 'Tersalin!' : 'Salin Link'}
-                            </button>
-                            <button onClick={handleShare} className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2.5 rounded-xl text-xs transition flex items-center justify-center gap-1.5">
-                                <i className="fab fa-whatsapp"></i>
-                                Bagikan
+                        <div className="bg-black/20 rounded-2xl p-4 flex items-center justify-between gap-3">
+                            <div>
+                                <p className="text-[10px] font-bold text-green-200 uppercase tracking-wider">Saldo Tersedia</p>
+                                <p className="text-2xl font-black text-white mt-0.5 tracking-tight">{formatIDR(walletBalance)}</p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => { setWdMsg({ type: '', text: '' }); setShowWithdrawModal(true); }}
+                                className={`px-4 py-2.5 rounded-xl text-xs font-extrabold shadow-lg transition flex items-center gap-1.5 flex-shrink-0 ${
+                                    isUpgraded
+                                        ? 'bg-amber-400 hover:bg-amber-300 text-slate-950'
+                                        : 'bg-white/15 hover:bg-white/25 text-white border border-white/20'
+                                }`}
+                            >
+                                <i className={`fas ${isUpgraded ? 'fa-money-bill-wave' : 'fa-lock'} text-xs`}></i>
+                                Tarik Dana
                             </button>
                         </div>
+                    </div>
+
+                    {/* Ringkasan Bonus */}
+                    <div className="grid grid-cols-2 gap-3">
+                        <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Bonus Sponsor (40%)</p>
+                            <p className="text-base font-black text-[#113f28] mt-1">{formatIDR(sponsorBonusEarned)}</p>
+                            <p className="text-[10px] text-slate-500 mt-0.5">{sponsorStats.active} aktif × {formatIDR(SPONSOR_BONUS_AMOUNT)}</p>
+                        </div>
+                        <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Bonus Upgrade (20%)</p>
+                            <p className="text-base font-black text-[#113f28] mt-1">{formatIDR(user?.bonusUpgradeTotal || 0)}</p>
+                            <p className={`text-[10px] font-bold mt-0.5 ${isUpgraded ? 'text-emerald-600' : 'text-amber-600'}`}>
+                                {isUpgraded
+                                    ? `Sudah Upgrade · ${user?.upgradeReceivedCount || 0}x terima`
+                                    : `Belum Upgrade · ${activeLegCount}/3 kaki aktif`}
+                            </p>
+                        </div>
+                    </div>
+
+                    {/* Jumlah Referral 3 Kaki */}
+                    <div className="bg-white rounded-3xl p-4 border border-slate-200 shadow-sm">
+                        <div className="flex items-center justify-between mb-3">
+                            <h3 className="text-xs font-extrabold text-[#113f28] uppercase tracking-wider">Jumlah Referral (3 Kaki)</h3>
+                            <span className="text-[10px] font-bold text-slate-500">Total: {sponsorStats.total}</span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2.5 text-center">
+                            <div className="rounded-2xl bg-blue-50 border border-blue-200/80 p-3">
+                                <p className="text-[9px] font-extrabold text-blue-600 uppercase">Kiri</p>
+                                <p className="text-lg font-black text-slate-900 mt-0.5">{sponsorStats.left}</p>
+                                <span className={`text-[8px] font-bold ${activeLegs.KIRI ? 'text-emerald-600' : 'text-slate-400'}`}>
+                                    {activeLegs.KIRI ? 'Kaki Aktif' : 'Belum Aktif'}
+                                </span>
+                            </div>
+                            <div className="rounded-2xl bg-purple-50 border border-purple-200/80 p-3">
+                                <p className="text-[9px] font-extrabold text-purple-600 uppercase">Tengah</p>
+                                <p className="text-lg font-black text-slate-900 mt-0.5">{sponsorStats.middle}</p>
+                                <span className={`text-[8px] font-bold ${activeLegs.TENGAH ? 'text-emerald-600' : 'text-slate-400'}`}>
+                                    {activeLegs.TENGAH ? 'Kaki Aktif' : 'Belum Aktif'}
+                                </span>
+                            </div>
+                            <div className="rounded-2xl bg-emerald-50 border border-emerald-200/80 p-3">
+                                <p className="text-[9px] font-extrabold text-emerald-600 uppercase">Kanan</p>
+                                <p className="text-lg font-black text-slate-900 mt-0.5">{sponsorStats.right}</p>
+                                <span className={`text-[8px] font-bold ${activeLegs.KANAN ? 'text-emerald-600' : 'text-slate-400'}`}>
+                                    {activeLegs.KANAN ? 'Kaki Aktif' : 'Belum Aktif'}
+                                </span>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Link Referral */}
+                    <div className="bg-white rounded-3xl p-4 border border-slate-200 shadow-sm space-y-2.5">
+                        <h3 className="text-xs font-extrabold text-[#113f28] uppercase tracking-wider">Link Referral Anda</h3>
+                        <div className="flex items-center gap-2">
+                            <input
+                                type="text"
+                                readOnly
+                                value={referralLink}
+                                className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-[11px] font-mono text-slate-700 outline-none truncate"
+                            />
+                            <button
+                                type="button"
+                                onClick={handleCopyReferral}
+                                className="px-3.5 py-2 rounded-xl bg-[#297839] hover:bg-[#1f5e2c] text-white text-xs font-bold transition flex-shrink-0"
+                            >
+                                <i className={`fas ${copiedRef ? 'fa-check' : 'fa-copy'} mr-1`}></i>
+                                {copiedRef ? 'Disalin' : 'Salin'}
+                            </button>
+                        </div>
+                        <p className="text-[10px] text-slate-500">
+                            Pendaftar ke-1 s/d ke-3 otomatis mengisi Kiri, Tengah, Kanan. Pendaftar ke-4+ otomatis spillover ke jalur luar Kiri/Kanan.
+                        </p>
                     </div>
 
                     {/* Riwayat Penarikan */}
-                    <div className="bg-white rounded-3xl p-5 shadow-sm border border-slate-200">
-                        <h4 className="text-xs font-extrabold text-[#113f28] uppercase tracking-wider mb-3">
-                            <i className="fas fa-history mr-1.5 text-[#297839]"></i>Riwayat Penarikan
-                        </h4>
-                        {wdHistory.length === 0 ? (
-                            <p className="text-xs text-slate-400 text-center py-4">Belum ada riwayat penarikan dana.</p>
-                        ) : (
-                            <div className="space-y-2.5">
-                                {wdHistory.slice(0, 5).map((item) => (
-                                    <div key={item.id} className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-100">
+                    {withdrawals.length > 0 && (
+                        <div className="bg-white rounded-3xl p-4 border border-slate-200 shadow-sm space-y-2.5">
+                            <h3 className="text-xs font-extrabold text-[#113f28] uppercase tracking-wider">Riwayat Penarikan</h3>
+                            <div className="space-y-2">
+                                {withdrawals.slice(0, 5).map((w) => (
+                                    <div key={w.id} className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-100 text-xs">
                                         <div>
-                                            <p className="text-xs font-extrabold text-slate-800">{formatIDR(item.amount)}</p>
-                                            <p className="text-[10px] text-slate-500">{item.bankName} · {item.bankAccount}</p>
-                                            <p className="text-[9px] text-slate-400 mt-0.5">{formatDate(item.createdAt)}</p>
+                                            <p className="font-bold text-slate-800">{formatIDR(w.amount)}</p>
+                                            <p className="text-[10px] text-slate-500">{w.bankName} · {formatDate(w.createdAt)}</p>
                                         </div>
-                                        <span className={`text-[9px] font-extrabold px-2.5 py-1 rounded-full uppercase ${
-                                            item.status === 'APPROVED' || item.status === 'PAID'
-                                                ? 'bg-emerald-100 text-emerald-700'
-                                                : item.status === 'REJECTED'
-                                                ? 'bg-red-100 text-red-700'
-                                                : 'bg-amber-100 text-amber-700'
-                                        }`}>
-                                            {item.status || 'PENDING'}
-                                        </span>
+                                        <span className={`px-2 py-0.5 rounded-full text-[9px] font-extrabold ${
+                                            w.status === 'APPROVED' ? 'bg-emerald-100 text-emerald-700'
+                                            : w.status === 'REJECTED' ? 'bg-red-100 text-red-700'
+                                            : 'bg-amber-100 text-amber-700'
+                                        }`}>{w.status || 'PENDING'}</span>
                                     </div>
                                 ))}
                             </div>
-                        )}
-                    </div>
+                        </div>
+                    )}
 
-                    {/* Modal Tarik Dana */}
-                    {showWdModal && (
-                        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
-                            <div className="bg-slate-900 border border-slate-700 rounded-3xl p-6 w-full max-w-sm shadow-2xl relative animate-slide-up max-h-[90vh] overflow-y-auto custom-scrollbar">
-                                <button
-                                    type="button"
-                                    onClick={() => setShowWdModal(false)}
-                                    className="absolute right-4 top-4 text-slate-400 hover:text-white p-1.5"
-                                    aria-label="Tutup modal"
-                                >
-                                    <i className="fas fa-times text-lg"></i>
-                                </button>
+                    {/* Modal Tarik Dana / Syarat Upgrade */}
+                    {showWithdrawModal && (
+                        <div
+                            onClick={() => setShowWithdrawModal(false)}
+                            className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in"
+                        >
+                            <div
+                                onClick={(e) => e.stopPropagation()}
+                                className="w-full max-w-sm bg-white rounded-3xl p-5 shadow-2xl animate-slide-up space-y-4"
+                            >
+                                <div className="flex items-center justify-between">
+                                    <h3 className="text-base font-extrabold text-[#113f28]">
+                                        <i className={`fas ${isUpgraded ? 'fa-money-bill-wave text-emerald-600' : 'fa-lock text-amber-500'} mr-2`}></i>
+                                        {isUpgraded ? 'Ajukan Penarikan Dana' : 'Penarikan Terkunci'}
+                                    </h3>
+                                    <button type="button" onClick={() => setShowWithdrawModal(false)} className="text-slate-400 hover:text-slate-700 p-1">
+                                        <i className="fas fa-times"></i>
+                                    </button>
+                                </div>
 
-                                <h3 className="text-xl font-bold text-white mb-1"><i className="fas fa-hand-holding-dollar text-emerald-500 mr-2"></i>Tarik Dana</h3>
-                                <p className="text-xs text-slate-400 mb-4">Minimal penarikan adalah <strong className="text-emerald-400">Rp 80.000</strong>.</p>
+                                {wdMsg.text && (
+                                    <div className={`p-3 rounded-xl text-xs font-bold text-center ${
+                                        wdMsg.type === 'success' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-red-50 text-red-700 border border-red-200'
+                                    }`}>
+                                        {wdMsg.text}
+                                    </div>
+                                )}
 
-                                {!stats.hasUpgraded && (
-                                    <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-3.5 mb-4 text-[11px] text-amber-200 space-y-2">
-                                        <p className="font-bold text-amber-400 flex items-center">
-                                            <i className="fas fa-lock mr-1.5"></i> Syarat Upgrade Sebelum Penarikan
+                                {!isUpgraded ? (
+                                    <div className="space-y-3 text-xs">
+                                        <p className="text-slate-600 leading-relaxed">
+                                            Untuk membuka fitur penarikan, akun wajib memenuhi syarat dan melakukan <strong>upgrade 20% ({formatIDR(UPGRADE_FEE_AMOUNT)})</strong> ke upline kedua di atas Anda:
                                         </p>
-                                        <div className="space-y-1 text-[10px]">
-                                            <p className="flex items-center justify-between">
-                                                <span>
-                                                    <i className={`fas ${stats.isThreeLegsFull ? 'fa-check-circle text-emerald-400' : 'fa-circle text-slate-500'} mr-1.5`}></i>
-                                                    Full 3 kaki aktif (Kiri, Tengah, Kanan)
-                                                </span>
-                                                <span className="font-bold">{stats.filledActiveLegs}/{UPGRADE_REQUIRED_LEGS}</span>
-                                            </p>
-                                            {!stats.isThreeLegsFull && stats.missingLegs.length > 0 && (
-                                                <p className="text-[9px] text-slate-400 pl-4">Belum aktif: {stats.missingLegs.join(', ')}</p>
-                                            )}
-                                            <p className="flex items-center justify-between">
-                                                <span>
-                                                    <i className={`fas ${isSponsorBonusMet ? 'fa-check-circle text-emerald-400' : 'fa-circle text-slate-500'} mr-1.5`}></i>
-                                                    Bonus sponsor min. {formatIDR(UPGRADE_REQUIRED_SPONSOR_BONUS)}
-                                                </span>
-                                                <span className="font-bold">{formatIDR(totalBonusSponsor)}</span>
-                                            </p>
-                                            <p className="flex items-center justify-between text-slate-300">
-                                                <span>
-                                                    <i className="fas fa-arrow-up text-amber-400 mr-1.5"></i>
-                                                    Upgrade {Math.round(UPGRADE_RATE * 100)}% ke upline ke-{UPGRADE_STEPS_UP}
-                                                </span>
-                                                <span className="font-bold text-amber-300">{formatIDR(stats.remainingUpgradeFee)}</span>
-                                            </p>
-                                        </div>
-                                        {isEligibleToUpgrade ? (
-                                            <div className="pt-1">
-                                                <button
-                                                    type="button"
-                                                    onClick={handleManualUpgrade}
-                                                    disabled={isUpgrading || walletBalance < stats.remainingUpgradeFee}
-                                                    className="w-full bg-amber-500 hover:bg-amber-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-extrabold py-2.5 rounded-xl text-xs transition-all shadow"
-                                                >
-                                                    {isUpgrading ? <i className="fas fa-circle-notch fa-spin"></i> : `Upgrade Sekarang (${formatIDR(stats.remainingUpgradeFee)})`}
-                                                </button>
-                                                {walletBalance < stats.remainingUpgradeFee && (
-                                                    <p className="text-[9px] text-red-400 mt-1 text-center">Saldo tersedia kurang untuk biaya upgrade.</p>
-                                                )}
+                                        <div className="space-y-2">
+                                            <div className={`p-3 rounded-xl border flex items-start gap-2.5 ${legsFull ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>
+                                                <i className={`fas ${legsFull ? 'fa-check-circle text-emerald-600' : 'fa-circle text-slate-300'} mt-0.5`}></i>
+                                                <div>
+                                                    <p className="font-bold">Full 3 Kaki Langsung Aktif ({activeLegCount}/3)</p>
+                                                    {!legsFull && <p className="text-[10px] text-amber-700 mt-0.5">Belum aktif: {missingLegs.join(', ')}</p>}
+                                                </div>
                                             </div>
-                                        ) : (
-                                            <p className="text-[9px] text-amber-300/80 pt-1">
-                                                Penarikan otomatis terbuka setelah 3 kaki aktif terisi, bonus sponsor mencukupi, dan upgrade selesai.
-                                            </p>
+                                            <div className={`p-3 rounded-xl border flex items-start gap-2.5 ${bonusEnough ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>
+                                                <i className={`fas ${bonusEnough ? 'fa-check-circle text-emerald-600' : 'fa-circle text-slate-300'} mt-0.5`}></i>
+                                                <div>
+                                                    <p className="font-bold">Bonus Sponsor ≥ {formatIDR(UPGRADE_REQUIRED_SPONSOR_BONUS)}</p>
+                                                    <p className="text-[10px] text-slate-500 mt-0.5">Saat ini: {formatIDR(sponsorBonusEarned)} ({sponsorStats.active}/{UPGRADE_MIN_SPONSOR_COUNT} referral aktif)</p>
+                                                </div>
+                                            </div>
+                                            <div className={`p-3 rounded-xl border flex items-start gap-2.5 ${walletBalance >= remainingUpgradeFee ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>
+                                                <i className={`fas ${walletBalance >= remainingUpgradeFee ? 'fa-check-circle text-emerald-600' : 'fa-circle text-slate-300'} mt-0.5`}></i>
+                                                <div>
+                                                    <p className="font-bold">Biaya Upgrade 20%: {formatIDR(remainingUpgradeFee)}</p>
+                                                    <p className="text-[10px] text-slate-500 mt-0.5">Saldo tersedia: {formatIDR(walletBalance)}</p>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        {legsFull && bonusEnough && (
+                                            <button
+                                                type="button"
+                                                disabled={wdBusy || walletBalance < remainingUpgradeFee}
+                                                onClick={handleManualUpgrade}
+                                                className="w-full bg-[#113f28] hover:bg-[#185236] disabled:opacity-50 text-white font-bold py-3 rounded-xl transition"
+                                            >
+                                                {wdBusy ? <i className="fas fa-circle-notch fa-spin"></i> : `Upgrade Sekarang (${formatIDR(remainingUpgradeFee)})`}
+                                            </button>
                                         )}
                                     </div>
+                                ) : (
+                                    <form onSubmit={handleWithdrawSubmit} className="space-y-3 text-xs">
+                                        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 flex justify-between items-center">
+                                            <span className="text-emerald-800 font-semibold">Saldo Tersedia</span>
+                                            <span className="font-black text-emerald-900">{formatIDR(walletBalance)}</span>
+                                        </div>
+                                        <div>
+                                            <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Nominal Penarikan (Rp)</label>
+                                            <input
+                                                type="number"
+                                                required
+                                                min="10000"
+                                                max={walletBalance}
+                                                value={wdAmount}
+                                                onChange={(e) => setWdAmount(e.target.value)}
+                                                placeholder="Minimal 10000"
+                                                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-[#297839]"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Bank / E-Wallet</label>
+                                            <input
+                                                type="text"
+                                                required
+                                                value={wdBankName}
+                                                onChange={(e) => setWdBankName(e.target.value)}
+                                                placeholder="BCA / BRI / DANA"
+                                                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-[#297839]"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Nomor Rekening / HP</label>
+                                            <input
+                                                type="text"
+                                                required
+                                                value={wdBankAccount}
+                                                onChange={(e) => setWdBankAccount(e.target.value)}
+                                                placeholder="Nomor tujuan"
+                                                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-[#297839]"
+                                            />
+                                        </div>
+                                        <button
+                                            type="submit"
+                                            disabled={wdBusy}
+                                            className="w-full bg-[#297839] hover:bg-[#1f5e2c] disabled:opacity-50 text-white font-bold py-3.5 rounded-xl text-xs shadow-lg transition"
+                                        >
+                                            {wdBusy ? <i className="fas fa-circle-notch fa-spin"></i> : 'Kirim Pengajuan Penarikan'}
+                                        </button>
+                                    </form>
                                 )}
-                                
-                                {wdStatus.text && (
-                                    <div className={`p-3 rounded-xl mb-4 text-xs text-center border font-bold ${wdStatus.type === 'success' ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/30' : 'bg-red-500/10 text-red-500 border-red-500/30'}`}>
-                                        {wdStatus.type === 'success' ? <i className="fas fa-check-circle mr-1"></i> : <i className="fas fa-exclamation-circle mr-1"></i>}
-                                        {wdStatus.text}
-                                    </div>
-                                )}
-                                
-                                <form onSubmit={handleWithdrawSubmit} className="space-y-4">
-                                    <div>
-                                        <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Nominal Penarikan (Rp)</label>
-                                        <input type="number" required value={wdAmount} onChange={(e) => setWdAmount(e.target.value)} min="80000" max={walletBalance} disabled={!stats.hasUpgraded} className="w-full bg-slate-950 border border-slate-700 text-white disabled:opacity-50 rounded-xl p-3 text-sm focus:border-emerald-500 outline-none transition" placeholder="Contoh: 100000" />
-                                        <p className="text-[9px] text-slate-500 mt-1">Saldo tersedia: {formatIDR(walletBalance)}</p>
-                                    </div>
-                                    <div>
-                                        <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Nama Bank / E-Wallet</label>
-                                        <input type="text" required value={bankName} onChange={(e) => setBankName(e.target.value)} disabled={!stats.hasUpgraded} className="w-full bg-slate-950 border border-slate-700 text-white disabled:opacity-50 rounded-xl p-3 text-sm focus:border-emerald-500 outline-none transition" placeholder="Contoh: BCA / DANA / OVO" />
-                                    </div>
-                                    <div>
-                                        <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Nomor Rekening / HP Tujuan</label>
-                                        <input type="text" required value={bankAccount} onChange={(e) => setBankAccount(e.target.value)} disabled={!stats.hasUpgraded} className="w-full bg-slate-950 border border-slate-700 text-white disabled:opacity-50 rounded-xl p-3 text-sm focus:border-emerald-500 outline-none transition" placeholder="Masukkan nomor rekening/hp..." />
-                                    </div>
-                                    <button type="submit" disabled={isWdSubmitting || !stats.hasUpgraded || walletBalance < 80000} className="w-full bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold py-4 rounded-xl shadow-lg mt-2 transition-all">
-                                        {isWdSubmitting ? <i className="fas fa-circle-notch fa-spin text-lg"></i> : !stats.hasUpgraded ? <><i className="fas fa-lock mr-2"></i>Upgrade Dulu untuk Tarik Dana</> : "Ajukan Penarikan Sekarang"}
-                                    </button>
-                                </form>
                             </div>
                         </div>
                     )}
@@ -1374,135 +1389,137 @@
             );
         };
 
-        // --- HALAMAN POHON JARINGAN (3 KAKI + ANTI-AUTOFILL) ---
+        // --- HALAMAN POHON JARINGAN (3 KAKI) ---
         const NetworkTree = ({ user }) => {
-            const [currentRoot, setCurrentRoot] = useState(user);
             const [history, setHistory] = useState([]);
             const [leftNode, setLeftNode] = useState(null);
             const [middleNode, setMiddleNode] = useState(null);
             const [rightNode, setRightNode] = useState(null);
-            const [rootLevel, setRootLevel] = useState(user?.level || 1);
-            const [loading, setLoading] = useState(false);
+            const [loading, setLoading] = useState(true);
+            const [toastMsg, setToastMsg] = useState('');
 
-            // State modal tambah downline (dengan proteksi anti-autofill browser)
-            const [showAddModal, setShowAddModal] = useState(false);
-            const [selectedLeg, setSelectedLeg] = useState('KIRI');
-            const [formKey, setFormKey] = useState(0);
-            const [emailUnlocked, setEmailUnlocked] = useState(false);
-            const [passUnlocked, setPassUnlocked] = useState(false);
+            const [addModal, setAddModal] = useState({ open: false, position: '', nonce: '' });
             const [regName, setRegName] = useState('');
             const [regPhone, setRegPhone] = useState('');
             const [regEmail, setRegEmail] = useState('');
-            const [regPass, setRegPass] = useState('');
+            const [regPassword, setRegPassword] = useState('');
             const [showRegPass, setShowRegPass] = useState(false);
-            const [isSubmitting, setIsSubmitting] = useState(false);
-            const [regStatus, setRegStatus] = useState({ type: '', text: '' });
+            const [unlockedFields, setUnlockedFields] = useState({ email: false, password: false });
+            const [submitting, setSubmitting] = useState(false);
+            const [formError, setFormError] = useState('');
 
-            const fetchTree = useCallback(async (node) => {
-                if (!window.KreaNovaBackend || !node?.referralCode) return;
+            const currentRoot = history.length > 0 ? history[history.length - 1] : user;
+
+            const fetchTree = useCallback(async () => {
+                if (!window.KreaNovaBackend || !currentRoot?.referralCode) {
+                    setLoading(false);
+                    return;
+                }
                 setLoading(true);
                 try {
                     const { db, collection, query, where, getDocs } = window.KreaNovaBackend;
-                    const code = node.referralCode.trim().toUpperCase();
-                    const [snap, lvl] = await Promise.all([
-                        getDocs(query(collection(db, "users"), where("upline", "==", code))),
-                        typeof node.level === 'number' && node.level >= 1 ? Promise.resolve(node.level) : getNodeLevelByRefCode(code)
-                    ]);
-
-                    let left = null, middle = null, right = null;
+                    const q = query(collection(db, "users"), where("upline", "==", currentRoot.referralCode.trim().toUpperCase()));
+                    const snap = await getDocs(q);
+                    let l = null, m = null, r = null;
                     snap.forEach((d) => {
                         const data = { id: d.id, ...d.data() };
                         const pos = (data.position || '').trim().toUpperCase();
-                        if (pos === 'KIRI') left = data;
-                        if (pos === 'TENGAH') middle = data;
-                        if (pos === 'KANAN') right = data;
+                        if (pos === 'KIRI') l = data;
+                        if (pos === 'TENGAH') m = data;
+                        if (pos === 'KANAN') r = data;
                     });
-                    setLeftNode(left);
-                    setMiddleNode(middle);
-                    setRightNode(right);
-                    setRootLevel(lvl || 1);
-                } catch (e) {
-                    console.error("Error loading network tree:", e);
+                    setLeftNode(l);
+                    setMiddleNode(m);
+                    setRightNode(r);
+                } catch (err) {
+                    console.error("Error fetching network tree:", err);
                 } finally {
                     setLoading(false);
                 }
-            }, []);
+            }, [currentRoot?.referralCode]);
 
             useEffect(() => {
-                fetchTree(currentRoot);
-            }, [currentRoot, fetchTree]);
+                fetchTree();
+            }, [fetchTree]);
 
             const handleDrillDown = (node) => {
                 if (!node) return;
-                setHistory((prev) => [...prev, currentRoot]);
-                setCurrentRoot(node);
+                setHistory((prev) => [...prev, node]);
             };
 
-            const handleBack = () => {
-                if (history.length === 0) return;
-                const prev = history[history.length - 1];
-                setHistory((h) => h.slice(0, -1));
-                setCurrentRoot(prev);
+            const handleGoBack = () => {
+                setHistory((prev) => prev.slice(0, -1));
             };
 
-            const openAddModal = (leg) => {
-                if (rootLevel >= MAX_LEVEL) return;
-                setSelectedLeg(leg);
+            const openAddModal = (position) => {
+                const nonce = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
                 setRegName('');
                 setRegPhone('');
                 setRegEmail('');
-                setRegPass('');
+                setRegPassword('');
                 setShowRegPass(false);
-                setEmailUnlocked(false);
-                setPassUnlocked(false);
-                setRegStatus({ type: '', text: '' });
-                setFormKey((k) => k + 1);
-                setShowAddModal(true);
+                setUnlockedFields({ email: false, password: false });
+                setFormError('');
+                setAddModal({ open: true, position, nonce });
             };
 
             const closeAddModal = () => {
-                setShowAddModal(false);
+                setAddModal({ open: false, position: '', nonce: '' });
                 setRegName('');
                 setRegPhone('');
                 setRegEmail('');
-                setRegPass('');
+                setRegPassword('');
                 setShowRegPass(false);
-                setEmailUnlocked(false);
-                setPassUnlocked(false);
-                setRegStatus({ type: '', text: '' });
+                setUnlockedFields({ email: false, password: false });
+                setFormError('');
             };
 
             const handleRegisterDownline = async (e) => {
                 e.preventDefault();
-                setRegStatus({ type: '', text: '' });
+                setFormError('');
+                if (!window.KreaNovaBackend) {
+                    setFormError('Koneksi Firebase belum tersedia.');
+                    return;
+                }
 
                 const cleanEmail = regEmail.trim().toLowerCase();
-                if (!cleanEmail) {
-                    setRegStatus({ type: 'error', text: 'Email downline wajib diisi.' });
+                if (cleanEmail === (user?.email || '').trim().toLowerCase()) {
+                    setFormError('Email downline tidak boleh sama dengan email akun Anda sendiri.');
                     return;
                 }
-                if (user?.email && cleanEmail === user.email.trim().toLowerCase()) {
-                    setRegStatus({ type: 'error', text: 'Email downline tidak boleh sama dengan email akun Anda.' });
-                    return;
-                }
-                if (regPass.length < 6) {
-                    setRegStatus({ type: 'error', text: 'Kata sandi minimal 6 karakter.' });
-                    return;
-                }
-                if (rootLevel >= MAX_LEVEL) {
-                    setRegStatus({ type: 'error', text: `Batas maksimal jaringan adalah Level ${MAX_LEVEL}.` });
-                    return;
-                }
-                if (!window.KreaNovaBackend) {
-                    setRegStatus({ type: 'error', text: 'Koneksi Firebase belum tersedia.' });
+                if (regPassword.length < 6) {
+                    setFormError('Kata sandi downline minimal 6 karakter.');
                     return;
                 }
 
-                setIsSubmitting(true);
+                setSubmitting(true);
                 try {
-                    const { secondaryAuth, auth, db, createUserWithEmailAndPassword, signOut, doc, setDoc, serverTimestamp } = window.KreaNovaBackend;
-                    const targetAuth = secondaryAuth || auth;
-                    const cred = await createUserWithEmailAndPassword(targetAuth, cleanEmail, regPass);
+                    const {
+                        secondaryAuth, createUserWithEmailAndPassword, signOut,
+                        db, doc, setDoc, collection, query, where, getDocs, serverTimestamp
+                    } = window.KreaNovaBackend;
+
+                    const uplineCode = currentRoot.referralCode.trim().toUpperCase();
+                    const pos = addModal.position;
+
+                    // Pastikan slot belum terisi
+                    const qCheck = query(
+                        collection(db, "users"),
+                        where("upline", "==", uplineCode),
+                        where("position", "==", pos)
+                    );
+                    const snapCheck = await getDocs(qCheck);
+                    if (!snapCheck.empty) {
+                        throw new Error(`Posisi ${pos} di bawah ${currentRoot.name} sudah terisi.`);
+                    }
+
+                    const uplineLevel = await getNodeLevelByRefCode(uplineCode);
+                    const newLevel = uplineLevel + 1;
+                    if (newLevel > MAX_LEVEL) {
+                        throw new Error(`Posisi ini melebihi batas maksimal Level ${MAX_LEVEL}.`);
+                    }
+
+                    const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, regPassword);
                     const newUid = cred.user.uid;
                     const newRefCode = generateReferralCode();
                     const uniqueCode = Math.floor(100 + Math.random() * 900);
@@ -1514,10 +1531,10 @@
                         email: cleanEmail,
                         referralCode: newRefCode,
                         sponsor: user.referralCode.trim().toUpperCase(),
-                        sponsorLeg: selectedLeg,
-                        upline: currentRoot.referralCode.trim().toUpperCase(),
-                        position: selectedLeg,
-                        level: rootLevel + 1,
+                        sponsorLeg: pos,
+                        upline: uplineCode,
+                        position: pos,
+                        level: newLevel,
                         status: 'PENDING',
                         leftDirects: 0,
                         middleDirects: 0,
@@ -1534,240 +1551,279 @@
                         createdAtServer: serverTimestamp()
                     });
 
-                    if (secondaryAuth) {
-                        await signOut(secondaryAuth).catch(() => {});
-                    }
-
-                    setRegStatus({ type: 'success', text: `Berhasil! ${regName.trim()} didaftarkan di tim ${selectedLeg}.` });
-                    await fetchTree(currentRoot);
-                    setTimeout(() => closeAddModal(), 1500);
+                    await signOut(secondaryAuth).catch(() => {});
+                    const savedName = regName.trim();
+                    closeAddModal();
+                    fetchTree();
+                    setToastMsg(`Downline ${savedName} berhasil didaftarkan di kaki ${pos} (PENDING).`);
+                    setTimeout(() => setToastMsg(''), 4000);
                 } catch (err) {
-                    if (err.code === 'auth/email-already-in-use') {
-                        setRegStatus({ type: 'error', text: 'Email sudah terdaftar.' });
+                    const code = err?.code || '';
+                    if (code === 'auth/email-already-in-use') {
+                        setFormError('Email downline sudah terdaftar.');
                     } else {
-                        setRegStatus({ type: 'error', text: err.message || 'Gagal mendaftarkan downline.' });
+                        setFormError(err?.message || 'Gagal mendaftarkan downline.');
                     }
                 } finally {
-                    setIsSubmitting(false);
+                    setSubmitting(false);
                 }
             };
 
-            const legStyles = {
+            const legTheme = {
                 KIRI: {
-                    label: 'KIRI',
-                    badge: 'bg-blue-600 text-white',
+                    badge: 'bg-blue-100 text-blue-700',
                     border: 'border-blue-200',
-                    emptyBorder: 'border-blue-300 hover:bg-blue-50 text-blue-600'
+                    avatar: 'bg-blue-600 text-white',
+                    emptyBtn: 'border-blue-300 text-blue-600 hover:bg-blue-50'
                 },
                 TENGAH: {
-                    label: 'TENGAH',
-                    badge: 'bg-purple-600 text-white',
+                    badge: 'bg-purple-100 text-purple-700',
                     border: 'border-purple-200',
-                    emptyBorder: 'border-purple-300 hover:bg-purple-50 text-purple-600'
+                    avatar: 'bg-purple-600 text-white',
+                    emptyBtn: 'border-purple-300 text-purple-600 hover:bg-purple-50'
                 },
                 KANAN: {
-                    label: 'KANAN',
-                    badge: 'bg-emerald-600 text-white',
+                    badge: 'bg-emerald-100 text-emerald-700',
                     border: 'border-emerald-200',
-                    emptyBorder: 'border-emerald-300 hover:bg-emerald-50 text-emerald-600'
+                    avatar: 'bg-emerald-600 text-white',
+                    emptyBtn: 'border-emerald-300 text-emerald-600 hover:bg-emerald-50'
                 }
             };
 
-            const renderChildCard = (leg, node) => {
-                const style = legStyles[leg];
-                if (node) {
-                    const isActive = node.status === 'ACTIVE';
-                    return (
-                        <button
-                            type="button"
-                            onClick={() => handleDrillDown(node)}
-                            className={`bg-white border-2 ${style.border} rounded-2xl p-2.5 text-center shadow-sm hover:shadow-md transition flex flex-col items-center w-full`}
-                        >
-                            <span className={`text-[8px] font-extrabold px-2 py-0.5 rounded-full mb-1.5 ${style.badge}`}>{style.label}</span>
-                            <div className={`w-9 h-9 rounded-full flex items-center justify-center text-white text-xs font-bold mb-1 ${isActive ? 'bg-[#297839]' : 'bg-amber-500'}`}>
-                                {(node.name || '?').charAt(0).toUpperCase()}
-                            </div>
-                            <p className="text-[11px] font-extrabold text-slate-800 truncate w-full">{node.name}</p>
-                            <p className="text-[9px] font-mono text-slate-500">{node.referralCode}</p>
-                            <span className={`text-[8px] font-bold mt-1 px-1.5 py-0.5 rounded ${isActive ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>
-                                {isActive ? 'AKTIF' : 'PENDING'}
-                            </span>
-                        </button>
-                    );
-                }
-
-                const isMax = rootLevel >= MAX_LEVEL;
-                return (
-                    <button
-                        type="button"
-                        disabled={isMax}
-                        onClick={() => openAddModal(leg)}
-                        className={`bg-white/70 border-2 border-dashed ${isMax ? 'border-slate-300 text-slate-400 cursor-not-allowed' : style.emptyBorder} rounded-2xl p-2.5 text-center transition flex flex-col items-center justify-center min-h-[126px] w-full`}
-                    >
-                        <span className={`text-[8px] font-extrabold px-2 py-0.5 rounded-full mb-2 ${style.badge} opacity-80`}>{style.label}</span>
-                        <i className={`fas ${isMax ? 'fa-ban' : 'fa-plus-circle'} text-xl mb-1`}></i>
-                        <span className="text-[10px] font-bold">{isMax ? 'Batas Lv 10' : 'Kosong'}</span>
-                    </button>
-                );
-            };
+            const isMaxDepth = (currentRoot?.level || 1) >= MAX_LEVEL;
+            const slots = [
+                { pos: 'KIRI', node: leftNode },
+                { pos: 'TENGAH', node: middleNode },
+                { pos: 'KANAN', node: rightNode }
+            ];
 
             return (
                 <div className="p-4 pb-28 animate-fade-in">
                     <div className="flex items-center justify-between mb-4">
                         <div>
-                            <h2 className="text-lg font-extrabold text-[#113f28]">Pohon Jaringan</h2>
-                            <p className="text-[11px] text-slate-500">Sistem 3 kaki (Maks. Level {MAX_LEVEL})</p>
+                            <h2 className="text-xl font-black text-[#113f28] tracking-tight">Pohon Jaringan</h2>
+                            <p className="text-xs text-slate-500">Struktur 3 kaki (Maks. Level {MAX_LEVEL}).</p>
                         </div>
                         {history.length > 0 && (
-                            <button
-                                type="button"
-                                onClick={handleBack}
-                                className="bg-white border border-slate-200 text-[#113f28] text-xs font-bold px-3 py-1.5 rounded-xl shadow-sm hover:bg-slate-50 transition"
-                            >
-                                <i className="fas fa-arrow-up mr-1"></i>Naik
-                            </button>
+                            <div className="flex items-center gap-1.5">
+                                <button
+                                    type="button"
+                                    onClick={handleGoBack}
+                                    className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700 shadow-sm hover:bg-slate-50"
+                                >
+                                    <i className="fas fa-arrow-up mr-1"></i>Naik
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setHistory([])}
+                                    className="px-3 py-1.5 rounded-xl bg-[#113f28] text-xs font-bold text-white shadow-sm"
+                                >
+                                    Akar
+                                </button>
+                            </div>
                         )}
                     </div>
 
-                    {/* Node Utama */}
-                    <div className="flex flex-col items-center mt-2">
-                        <div className="bg-[#113f28] text-white rounded-3xl p-4 w-56 text-center shadow-xl border-2 border-amber-400/70">
-                            <div className="w-12 h-12 rounded-full bg-white/15 border border-white/30 flex items-center justify-center mx-auto mb-2 text-lg font-black">
+                    {toastMsg && (
+                        <div className="mb-4 p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold text-center">
+                            <i className="fas fa-check-circle mr-1.5 text-emerald-600"></i>{toastMsg}
+                        </div>
+                    )}
+
+                    {/* Node Induk Saat Ini */}
+                    <div className="flex flex-col items-center">
+                        <div className="w-full max-w-[240px] bg-gradient-to-br from-[#113f28] to-[#1e603f] text-white rounded-3xl p-4 text-center shadow-lg border-2 border-amber-400/70">
+                            <div className="w-12 h-12 mx-auto rounded-full bg-white/15 border border-amber-300 flex items-center justify-center text-lg font-black mb-2">
                                 {(currentRoot?.name || 'M').charAt(0).toUpperCase()}
                             </div>
                             <p className="text-sm font-extrabold truncate">{currentRoot?.name}</p>
-                            <p className="text-[10px] font-mono text-amber-300 mt-0.5">{currentRoot?.referralCode} · LV {rootLevel}</p>
-                            {currentRoot?.hasUpgraded && (
-                                <span className="inline-block mt-1.5 text-[8px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 px-2 py-0.5 rounded-full">
-                                    UPGRADED
-                                </span>
-                            )}
+                            <p className="text-[10px] font-mono text-amber-300 mt-0.5">{currentRoot?.referralCode}</p>
+                            <span className="inline-block mt-1.5 text-[9px] font-bold bg-white/15 px-2.5 py-0.5 rounded-full">
+                                LV {currentRoot?.level || 1} · {currentRoot?.status || 'ACTIVE'}
+                            </span>
                         </div>
 
-                        {/* Garis penghubung 3 arah */}
-                        <div className="w-0.5 h-6 bg-slate-300"></div>
+                        {/* Garis Penghubung 3 Arah */}
+                        <div className="w-0.5 h-5 bg-slate-300"></div>
                         <div className="w-2/3 h-0.5 bg-slate-300 relative">
-                            <div className="absolute left-0 top-0 w-0.5 h-4 bg-slate-300"></div>
-                            <div className="absolute left-1/2 -translate-x-1/2 top-0 w-0.5 h-4 bg-slate-300"></div>
-                            <div className="absolute right-0 top-0 w-0.5 h-4 bg-slate-300"></div>
+                            <div className="w-0.5 h-4 bg-slate-300 absolute left-0 top-0"></div>
+                            <div className="w-0.5 h-4 bg-slate-300 absolute left-1/2 -translate-x-1/2 top-0"></div>
+                            <div className="w-0.5 h-4 bg-slate-300 absolute right-0 top-0"></div>
                         </div>
                         <div className="h-4"></div>
 
-                        {/* 3 Kaki (KIRI, TENGAH, KANAN) */}
+                        {/* Grid 3 Kaki */}
                         {loading ? (
-                            <div className="py-10 text-slate-400 text-xs">
-                                <i className="fas fa-circle-notch fa-spin mr-1.5"></i>Memuat jaringan...
+                            <div className="py-10 text-xs text-slate-400">
+                                <i className="fas fa-circle-notch fa-spin mr-1.5"></i>Memuat cabang...
                             </div>
                         ) : (
-                            <div className="grid grid-cols-3 gap-2 w-full">
-                                {renderChildCard('KIRI', leftNode)}
-                                {renderChildCard('TENGAH', middleNode)}
-                                {renderChildCard('KANAN', rightNode)}
+                            <div className="w-full grid grid-cols-3 gap-2">
+                                {slots.map(({ pos, node }) => {
+                                    const theme = legTheme[pos];
+                                    return node ? (
+                                        <button
+                                            key={pos}
+                                            type="button"
+                                            onClick={() => handleDrillDown(node)}
+                                            className={`bg-white rounded-2xl p-2.5 border ${theme.border} shadow-sm hover:shadow-md transition flex flex-col items-center text-center min-h-[138px] justify-between`}
+                                        >
+                                            <span className={`text-[8px] font-extrabold px-2 py-0.5 rounded-full uppercase ${theme.badge}`}>
+                                                {pos}
+                                            </span>
+                                            <div className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-black mt-1.5 ${theme.avatar}`}>
+                                                {(node.name || 'M').charAt(0).toUpperCase()}
+                                            </div>
+                                            <div className="w-full mt-1">
+                                                <p className="text-[10px] font-extrabold text-slate-900 truncate">{node.name}</p>
+                                                <p className="text-[8px] font-mono text-slate-500 truncate">{node.referralCode}</p>
+                                            </div>
+                                            <span className={`mt-1 text-[8px] font-bold px-1.5 py-0.5 rounded-full ${
+                                                node.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
+                                            }`}>
+                                                {node.status || 'PENDING'}
+                                            </span>
+                                        </button>
+                                    ) : isMaxDepth ? (
+                                        <div
+                                            key={pos}
+                                            className="bg-slate-200/60 rounded-2xl p-2.5 border border-dashed border-slate-300 flex flex-col items-center justify-center text-center min-h-[138px] text-slate-400"
+                                        >
+                                            <span className="text-[8px] font-extrabold uppercase mb-1">{pos}</span>
+                                            <i className="fas fa-lock text-sm mb-1"></i>
+                                            <span className="text-[9px] font-bold">Maks Lv {MAX_LEVEL}</span>
+                                        </div>
+                                    ) : (
+                                        <button
+                                            key={pos}
+                                            type="button"
+                                            onClick={() => openAddModal(pos)}
+                                            className={`bg-white/80 rounded-2xl p-2.5 border-2 border-dashed transition flex flex-col items-center justify-center text-center min-h-[138px] ${theme.emptyBtn}`}
+                                        >
+                                            <span className={`text-[8px] font-extrabold px-2 py-0.5 rounded-full uppercase mb-2 ${theme.badge}`}>
+                                                {pos}
+                                            </span>
+                                            <div className="w-9 h-9 rounded-full bg-slate-100 flex items-center justify-center mb-1.5">
+                                                <i className="fas fa-plus text-sm"></i>
+                                            </div>
+                                            <span className="text-[9px] font-extrabold">Isi Slot</span>
+                                        </button>
+                                    );
+                                })}
                             </div>
                         )}
                     </div>
 
-                    {/* Modal Tambah Downline (Anti-Autofill) */}
-                    {showAddModal && (
-                        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
-                            <div className="bg-slate-900 border border-slate-700 rounded-3xl p-6 w-full max-w-sm text-white shadow-2xl relative animate-slide-up">
-                                <button
-                                    type="button"
-                                    onClick={closeAddModal}
-                                    className="absolute right-4 top-4 text-slate-400 hover:text-white p-1.5"
-                                    aria-label="Tutup modal"
-                                >
-                                    <i className="fas fa-times text-lg"></i>
-                                </button>
+                    {/* Modal Input Downline (Dilindungi Anti-Autofill) */}
+                    {addModal.open && (
+                        <div
+                            onClick={closeAddModal}
+                            className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in"
+                        >
+                            <div
+                                onClick={(e) => e.stopPropagation()}
+                                className="w-full max-w-sm bg-[#0b1120] border border-slate-800 rounded-3xl p-6 shadow-2xl animate-slide-up"
+                            >
+                                <div className="flex items-start justify-between mb-4">
+                                    <div>
+                                        <h3 className="text-lg font-extrabold text-white">Isi Tim {addModal.position}</h3>
+                                        <p className="text-xs text-slate-400 mt-0.5">
+                                            Penempatan di bawah <strong className="text-white">{currentRoot?.name}</strong>
+                                        </p>
+                                    </div>
+                                    <button type="button" onClick={closeAddModal} className="text-slate-400 hover:text-white p-1">
+                                        <i className="fas fa-times"></i>
+                                    </button>
+                                </div>
 
-                                <h3 className="text-xl font-bold mb-0.5">Isi Tim {selectedLeg}</h3>
-                                <p className="text-xs text-slate-400 mb-5">Penempatan di bawah <strong className="text-white">{currentRoot?.name}</strong></p>
-
-                                {regStatus.text && (
-                                    <div className={`p-3 rounded-xl mb-4 text-xs text-center border font-bold ${regStatus.type === 'success' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' : 'bg-red-500/10 text-red-400 border-red-500/30'}`}>
-                                        {regStatus.text}
+                                {formError && (
+                                    <div className="mb-3 p-2.5 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs font-semibold text-center">
+                                        {formError}
                                     </div>
                                 )}
 
                                 <form
-                                    key={formKey}
+                                    key={addModal.nonce}
                                     onSubmit={handleRegisterDownline}
                                     autoComplete="off"
-                                    data-form-type="other"
                                     data-lpignore="true"
                                     data-1p-ignore="true"
-                                    className="space-y-3.5"
+                                    data-form-type="other"
+                                    className="space-y-3"
                                 >
                                     <input
                                         type="text"
                                         required
-                                        name={`dn_name_${formKey}`}
+                                        name={`kn_dn_name_${addModal.nonce}`}
                                         autoComplete="off"
                                         data-lpignore="true"
                                         value={regName}
                                         onChange={(e) => setRegName(e.target.value)}
                                         placeholder="Nama Lengkap"
-                                        className="w-full bg-slate-950 border border-slate-700 focus:border-blue-500 text-white rounded-xl px-4 py-3 text-sm outline-none"
+                                        className="w-full bg-[#020617] border border-slate-700/80 focus:border-blue-500 text-white rounded-xl px-4 py-3 text-sm outline-none transition"
                                     />
                                     <input
                                         type="tel"
                                         required
-                                        name={`dn_phone_${formKey}`}
+                                        name={`kn_dn_phone_${addModal.nonce}`}
                                         autoComplete="off"
                                         data-lpignore="true"
                                         value={regPhone}
                                         onChange={(e) => setRegPhone(e.target.value)}
                                         placeholder="08..."
-                                        className="w-full bg-slate-950 border border-slate-700 focus:border-blue-500 text-white rounded-xl px-4 py-3 text-sm outline-none"
+                                        className="w-full bg-[#020617] border border-slate-700/80 focus:border-blue-500 text-white rounded-xl px-4 py-3 text-sm outline-none transition"
                                     />
                                     <input
                                         type="email"
                                         required
-                                        name={`dn_email_${formKey}`}
+                                        name={`kn_dn_email_${addModal.nonce}`}
                                         autoComplete="off"
                                         data-lpignore="true"
                                         data-1p-ignore="true"
-                                        readOnly={!emailUnlocked}
-                                        onFocus={() => setEmailUnlocked(true)}
-                                        onClick={() => setEmailUnlocked(true)}
-                                        onPointerDown={() => setEmailUnlocked(true)}
+                                        data-form-type="other"
+                                        readOnly={!unlockedFields.email}
+                                        onFocus={() => setUnlockedFields((p) => ({ ...p, email: true }))}
+                                        onMouseDown={() => setUnlockedFields((p) => ({ ...p, email: true }))}
+                                        onTouchStart={() => setUnlockedFields((p) => ({ ...p, email: true }))}
                                         value={regEmail}
                                         onChange={(e) => setRegEmail(e.target.value)}
                                         placeholder="Email Downline"
-                                        className="w-full bg-slate-950 border border-slate-700 focus:border-blue-500 text-white rounded-xl px-4 py-3 text-sm outline-none"
+                                        className="w-full bg-[#020617] border border-slate-700/80 focus:border-blue-500 text-white rounded-xl px-4 py-3 text-sm outline-none transition"
                                     />
                                     <div className="relative">
                                         <input
-                                            type={showRegPass ? "text" : "password"}
+                                            type={showRegPass ? 'text' : 'password'}
                                             required
                                             minLength={6}
-                                            name={`dn_pass_${formKey}`}
+                                            name={`kn_dn_pass_${addModal.nonce}`}
                                             autoComplete="new-password"
                                             data-lpignore="true"
                                             data-1p-ignore="true"
-                                            readOnly={!passUnlocked}
-                                            onFocus={() => setPassUnlocked(true)}
-                                            onClick={() => setPassUnlocked(true)}
-                                            onPointerDown={() => setPassUnlocked(true)}
-                                            value={regPass}
-                                            onChange={(e) => setRegPass(e.target.value)}
-                                            placeholder="Kata Sandi Downline"
-                                            className="w-full bg-slate-950 border border-slate-700 focus:border-blue-500 text-white rounded-xl px-4 py-3 pr-11 text-sm outline-none"
+                                            data-form-type="other"
+                                            readOnly={!unlockedFields.password}
+                                            onFocus={() => setUnlockedFields((p) => ({ ...p, password: true }))}
+                                            onMouseDown={() => setUnlockedFields((p) => ({ ...p, password: true }))}
+                                            onTouchStart={() => setUnlockedFields((p) => ({ ...p, password: true }))}
+                                            value={regPassword}
+                                            onChange={(e) => setRegPassword(e.target.value)}
+                                            placeholder="Kata Sandi Downline (min. 6)"
+                                            className="w-full bg-[#020617] border border-slate-700/80 focus:border-blue-500 text-white rounded-xl px-4 py-3 pr-11 text-sm outline-none transition"
                                         />
                                         <button
                                             type="button"
                                             onClick={() => setShowRegPass(!showRegPass)}
-                                            className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-1"
+                                            aria-label="Tampilkan kata sandi downline"
+                                            className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-1"
                                         >
                                             <i className={`fas ${showRegPass ? 'fa-eye' : 'fa-eye-slash'} text-sm`}></i>
                                         </button>
                                     </div>
                                     <button
                                         type="submit"
-                                        disabled={isSubmitting}
-                                        className="w-full bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold py-3.5 rounded-xl shadow-lg mt-2 transition"
+                                        disabled={submitting}
+                                        className="w-full bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold py-3.5 rounded-xl text-sm shadow-lg shadow-blue-600/20 transition mt-1"
                                     >
-                                        {isSubmitting ? <i className="fas fa-circle-notch fa-spin"></i> : 'Daftarkan'}
+                                        {submitting ? <i className="fas fa-circle-notch fa-spin"></i> : 'Daftarkan'}
                                     </button>
                                 </form>
                             </div>
@@ -1777,64 +1833,227 @@
             );
         };
 
+        // --- DATA BAWAAN AI STUDIO & PENGUMUMAN ---
+        const DEFAULT_AI_MODULES = [
+            { title: 'Tutorial Penggunaan GenAI', url: '', icon: 'fa-robot', color: 'blue' },
+            { title: 'Apk. Asisten Usaha', url: '', icon: 'fa-pen', color: 'emerald' },
+            { title: 'Apk. Keuangan Pribadi', url: '', icon: 'fa-video', color: 'purple' },
+            { title: 'Apk. Resep Masakan Nusantara', url: '', icon: 'fa-certificate', color: 'amber' },
+            { title: 'Apk. Manajemen Kontrakan', url: '', icon: 'fa-gears', color: 'rose' },
+            { title: "Apk. Konten Qur'an Overlay", url: '', icon: 'fa-rocket', color: 'indigo' },
+            { title: 'Apk. Konten Motivasiku', url: '', icon: 'fa-star', color: 'amber' },
+            { title: 'Worksheet Anak', url: '', icon: 'fa-wand-magic-sparkles', color: 'sky' },
+            { title: 'E-Book Kisah Para Nabi', url: '', icon: 'fa-microchip', color: 'emerald' },
+            { title: 'Coming Soon', url: '', icon: 'fa-atom', color: 'purple' }
+        ];
+
+        const AI_COLOR_STYLES = {
+            blue: 'bg-blue-50 border-blue-200/80 text-blue-600',
+            emerald: 'bg-emerald-50 border-emerald-200/80 text-emerald-600',
+            purple: 'bg-purple-50 border-purple-200/80 text-purple-600',
+            amber: 'bg-amber-50 border-amber-200/80 text-amber-600',
+            rose: 'bg-rose-50 border-rose-200/80 text-rose-600',
+            indigo: 'bg-indigo-50 border-indigo-200/80 text-indigo-600',
+            sky: 'bg-sky-50 border-sky-200/80 text-sky-600'
+        };
+
+        const DEFAULT_ANNOUNCEMENT_CONTENT = `KREANOVA AI
+
+Ide Anda, Konten Luar Biasa.
+
+SELAMAT DATANG DI KREANOVA AI
+
+KreaNova AI hadir untuk membantu Anda mengubah ide sederhana menjadi konten kreatif dengan lebih cepat, praktis, dan mudah.
+
+──────────────────────
+
+🚀 CARA KERJA KREANOVA AI
+
+**Gabung • Miliki Lisensi • Bagikan • Dapatkan Bonus**
+
+KreaNova AI hadir dengan alur yang sederhana dan mudah dipahami. Ikuti beberapa langkah berikut untuk mulai mendapatkan manfaat dari produk digital dan program referral KreaNova AI.
+
+1️⃣ REGISTRASI
+
+Buat akun KreaNova AI dengan mengisi data pendaftaran yang diperlukan. Setelah akun berhasil dibuat, Anda dapat melanjutkan ke tahap berikutnya.
+
+2️⃣ AKTIVASI LISENSI
+
+Lakukan transfer sebesar **Rp 150.000** ke KreaNova AI untuk mendapatkan **lisensi produk digital** dan akses ke program yang tersedia.`;
+
+        // Helper normalisasi URL tautan modul agar selalu aman dibuka
+        const normalizeModuleUrl = (rawUrl) => {
+            const trimmed = (rawUrl || '').trim();
+            if (!trimmed || trimmed === '#') return '';
+            if (/^(https?:\/\/|\/)/i.test(trimmed)) return trimmed;
+            return 'https://' + trimmed;
+        };
+
+        // Helper merender teks pengumuman dengan dukungan **teks tebal** secara aman tanpa innerHTML
+        const renderInlineBold = (line, lineIdx) => {
+            const parts = line.split(/(\*\*[^*]+\*\*)/g);
+            return parts.map((part, i) => {
+                if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+                    return <strong key={`${lineIdx}-${i}`} className="font-bold text-slate-900">{part.slice(2, -2)}</strong>;
+                }
+                return <React.Fragment key={`${lineIdx}-${i}`}>{part}</React.Fragment>;
+            });
+        };
+
         // --- HALAMAN AI STUDIO ---
         const AIStudio = () => {
-            const [links, setLinks] = useState([]);
+            const [links, setLinks] = useState(null);
             const [loading, setLoading] = useState(true);
+            const [notice, setNotice] = useState('');
 
             useEffect(() => {
                 if (!window.KreaNovaBackend) {
                     setLoading(false);
                     return;
                 }
-                const { db, doc, getDoc } = window.KreaNovaBackend;
-                getDoc(doc(db, "settings", "links")).then((snap) => {
-                    if (snap.exists() && Array.isArray(snap.data().items)) {
+                const { db, doc, onSnapshot } = window.KreaNovaBackend;
+                const unsub = onSnapshot(doc(db, "settings", "links"), (snap) => {
+                    if (snap.exists() && Array.isArray(snap.data().items) && snap.data().items.length > 0) {
                         setLinks(snap.data().items);
+                    } else {
+                        setLinks(DEFAULT_AI_MODULES);
                     }
-                }).catch(() => {}).finally(() => setLoading(false));
+                    setLoading(false);
+                }, (err) => {
+                    console.error("Error loading AI Studio links:", err);
+                    setLinks(DEFAULT_AI_MODULES);
+                    setLoading(false);
+                });
+                return () => unsub();
             }, []);
 
-            const defaultModules = [
-                { title: 'AI Copywriting & Promosi', desc: 'Buat teks promosi dan caption produk secara otomatis.', icon: 'fa-pen-nib', url: '#' },
-                { title: 'AI Desain & Konten Visual', desc: 'Panduan membuat gambar pemasaran yang menarik.', icon: 'fa-wand-magic-sparkles', url: '#' },
-                { title: 'Modul Edukasi KreaNova', desc: 'Materi pelatihan pengembangan jaringan dan digital marketing.', icon: 'fa-graduation-cap', url: '#' }
-            ];
-            const displayItems = links.length > 0 ? links : defaultModules;
+            const displayItems = links && links.length > 0 ? links : DEFAULT_AI_MODULES;
+
+            const handleOpenModule = (item) => {
+                const targetUrl = normalizeModuleUrl(item.url);
+                if (!targetUrl) {
+                    setNotice(`Link untuk "${item.title || item.name || 'modul ini'}" belum tersedia atau segera hadir.`);
+                    setTimeout(() => setNotice(''), 3000);
+                    return;
+                }
+                window.open(targetUrl, '_blank', 'noopener,noreferrer');
+            };
 
             return (
                 <div className="p-4 pb-28 animate-fade-in">
-                    <h2 className="text-lg font-extrabold text-[#113f28] mb-1">AI Studio</h2>
-                    <p className="text-xs text-slate-500 mb-4">Akses modul dan tools eksklusif member KreaNova AI.</p>
-
-                    {loading ? (
-                        <div className="text-center py-10 text-slate-400 text-xs">
-                            <i className="fas fa-circle-notch fa-spin mr-1.5"></i>Memuat modul...
+                    {/* Header AI Studio */}
+                    <div className="flex items-center justify-between mb-5">
+                        <div>
+                            <h2 className="text-2xl font-black text-[#113f28] tracking-tight leading-tight">AI Studio</h2>
+                            <p className="text-xs text-slate-500 mt-0.5">Pusat alat kreasi kecerdasan buatan.</p>
                         </div>
-                    ) : (
-                        <div className="space-y-3">
-                            {displayItems.map((item, idx) => (
-                                <a
-                                    key={idx}
-                                    href={item.url || '#'}
-                                    target={item.url && item.url !== '#' ? '_blank' : undefined}
-                                    rel="noopener noreferrer"
-                                    className="block bg-white rounded-3xl p-4 border border-slate-200 shadow-sm hover:shadow-md transition"
-                                >
-                                    <div className="flex items-center gap-3.5">
-                                        <div className="w-11 h-11 rounded-2xl bg-[#113f28] text-amber-300 flex items-center justify-center flex-shrink-0">
-                                            <i className={`fas ${item.icon || 'fa-robot'} text-lg`}></i>
-                                        </div>
-                                        <div className="flex-1 min-w-0">
-                                            <h3 className="text-sm font-extrabold text-slate-800 truncate">{item.title || item.name}</h3>
-                                            <p className="text-[11px] text-slate-500 line-clamp-2 mt-0.5">{item.desc || item.description || 'Buka tautan modul'}</p>
-                                        </div>
-                                        <i className="fas fa-chevron-right text-slate-300 text-xs"></i>
-                                    </div>
-                                </a>
-                            ))}
+                        <div className="w-11 h-11 rounded-2xl bg-slate-200/80 border border-slate-300/60 text-[#113f28] flex items-center justify-center flex-shrink-0 shadow-sm">
+                            <i className="fas fa-microchip text-lg"></i>
+                        </div>
+                    </div>
+
+                    {/* Pemberitahuan singkat bila modul belum memiliki link */}
+                    {notice && (
+                        <div className="mb-4 p-3 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold text-center animate-fade-in">
+                            <i className="fas fa-info-circle mr-1.5 text-amber-500"></i>{notice}
                         </div>
                     )}
+
+                    {loading ? (
+                        <div className="text-center py-12 text-slate-400 text-xs">
+                            <i className="fas fa-circle-notch fa-spin mr-1.5"></i>Memuat modul AI Studio...
+                        </div>
+                    ) : (
+                        <div className="grid grid-cols-2 gap-3.5">
+                            {displayItems.map((item, idx) => {
+                                const fallback = DEFAULT_AI_MODULES[idx % DEFAULT_AI_MODULES.length];
+                                const colorKey = item.color && AI_COLOR_STYLES[item.color] ? item.color : fallback.color;
+                                const boxClass = AI_COLOR_STYLES[colorKey] || AI_COLOR_STYLES.blue;
+                                const iconClass = item.icon || fallback.icon || 'fa-robot';
+                                const titleText = item.title || item.name || `Modul ${idx + 1}`;
+                                const hasUrl = Boolean(normalizeModuleUrl(item.url));
+
+                                return (
+                                    <button
+                                        key={idx}
+                                        type="button"
+                                        onClick={() => handleOpenModule(item)}
+                                        className="bg-white rounded-3xl p-4 border border-slate-200/70 shadow-sm hover:shadow-md transition-all active:scale-[0.98] flex flex-col items-center justify-between text-center min-h-[172px]"
+                                    >
+                                        <div className={`w-14 h-14 rounded-2xl border flex items-center justify-center mt-1 mb-3 shadow-sm ${boxClass}`}>
+                                            <i className={`fas ${iconClass} text-xl`}></i>
+                                        </div>
+                                        <h3 className="text-[11px] font-extrabold text-slate-900 leading-snug line-clamp-2 mb-3.5 px-1">
+                                            {titleText}
+                                        </h3>
+                                        <span className={`w-full py-2 rounded-xl text-[9px] font-extrabold uppercase tracking-wider transition ${
+                                            hasUrl
+                                                ? 'bg-slate-100 text-slate-700 hover:bg-[#113f28] hover:text-white'
+                                                : 'bg-slate-100/80 text-slate-400'
+                                        }`}>
+                                            BUKA MODUL
+                                        </span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        // --- MODAL PENGUMUMAN (TOMBOL LOGO TENGAH NAVIGASI) ---
+        const AnnouncementModal = ({ isOpen, onClose, announcement }) => {
+            if (!isOpen) return null;
+            const title = (announcement?.title || '').trim() || 'Pengumuman';
+            const content = (announcement?.content || '').trim() ? announcement.content : DEFAULT_ANNOUNCEMENT_CONTENT;
+            const lines = content.split('\n');
+
+            return (
+                <div
+                    onClick={onClose}
+                    className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in"
+                >
+                    <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="w-full max-w-sm bg-white rounded-3xl shadow-2xl flex flex-col max-h-[85vh] overflow-hidden animate-slide-up"
+                    >
+                        {/* Header Modal */}
+                        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between flex-shrink-0">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                                <i className="fas fa-bullhorn text-amber-500 text-base flex-shrink-0"></i>
+                                <h3 className="text-sm font-extrabold text-[#113f28] truncate">{title}</h3>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={onClose}
+                                aria-label="Tutup pengumuman"
+                                className="w-7 h-7 rounded-full border border-slate-200 text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center transition flex-shrink-0"
+                            >
+                                <i className="fas fa-times text-xs"></i>
+                            </button>
+                        </div>
+
+                        {/* Isi Pengumuman */}
+                        <div className="flex-1 overflow-y-auto px-5 py-4 text-xs text-slate-700 leading-relaxed custom-scrollbar">
+                            {lines.map((line, idx) => (
+                                line.trim() === ''
+                                    ? <div key={idx} className="h-2.5"></div>
+                                    : <p key={idx} className="whitespace-pre-wrap break-words">{renderInlineBold(line, idx)}</p>
+                            ))}
+                        </div>
+
+                        {/* Tombol Tutup */}
+                        <div className="p-4 border-t border-slate-100 flex-shrink-0 bg-white">
+                            <button
+                                type="button"
+                                onClick={onClose}
+                                className="w-full bg-[#113f28] hover:bg-[#185236] active:scale-[0.99] text-white font-bold py-3.5 rounded-2xl text-xs shadow-lg transition"
+                            >
+                                Saya Mengerti (Tutup)
+                            </button>
+                        </div>
+                    </div>
                 </div>
             );
         };
@@ -1934,6 +2153,11 @@
             const [user, setUser] = useState(null);
             const [authView, setAuthView] = useState(getInitialRefFromUrl() ? 'register' : 'login');
             const [activeTab, setActiveTab] = useState('dashboard');
+            const [showAnnouncement, setShowAnnouncement] = useState(false);
+            const [announcement, setAnnouncement] = useState({
+                title: 'Pengumuman',
+                content: DEFAULT_ANNOUNCEMENT_CONTENT
+            });
 
             useEffect(() => {
                 const onReady = () => {
@@ -1988,6 +2212,22 @@
                     if (unsubUser) unsubUser();
                 };
             }, [backendReady]);
+
+            // Dengarkan pembaruan pengumuman dari Firestore secara real-time
+            useEffect(() => {
+                if (!backendReady || !window.KreaNovaBackend || !user || user.status !== 'ACTIVE') return;
+                const { db, doc, onSnapshot } = window.KreaNovaBackend;
+                const unsub = onSnapshot(doc(db, "settings", "announcement"), (snap) => {
+                    if (snap.exists()) {
+                        const d = snap.data();
+                        setAnnouncement({
+                            title: d.title || 'Pengumuman',
+                            content: typeof d.content === 'string' && d.content.trim() ? d.content : DEFAULT_ANNOUNCEMENT_CONTENT
+                        });
+                    }
+                }, (err) => console.error("Error loading announcement:", err));
+                return () => unsub();
+            }, [backendReady, user?.userId, user?.status]);
 
             const handleLogout = async () => {
                 if (!window.KreaNovaBackend) return;
@@ -2062,8 +2302,8 @@
                             <div className="flex justify-center -mt-7 pb-1">
                                 <button
                                     type="button"
-                                    onClick={() => setActiveTab('dashboard')}
-                                    aria-label="KreaNova AI"
+                                    onClick={() => setShowAnnouncement(true)}
+                                    aria-label="Buka Pengumuman KreaNova AI"
                                     className="rounded-full shadow-xl active:scale-95 transition"
                                 >
                                     <KreaNovaLogo size="md" className="border-amber-400" />
@@ -2086,6 +2326,13 @@
                                 <span className="text-[10px] font-bold">Profil</span>
                             </button>
                         </nav>
+
+                        {/* Modal Pengumuman */}
+                        <AnnouncementModal
+                            isOpen={showAnnouncement}
+                            onClose={() => setShowAnnouncement(false)}
+                            announcement={announcement}
+                        />
                     </div>
                 </div>
             );
