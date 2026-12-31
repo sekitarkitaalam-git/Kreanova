@@ -29,7 +29,7 @@
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
         import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, sendPasswordResetEmail } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, doc, getDoc, setDoc, updateDoc, collection, query, where, getDocs, serverTimestamp, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { getFirestore, doc, getDoc, setDoc, updateDoc, collection, query, where, getDocs, serverTimestamp, onSnapshot, runTransaction } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
         let app, auth, db;
         window.KreaNovaBackendReady = false;
@@ -55,7 +55,7 @@
                 app = initializeApp(firebaseConfig);
                 auth = getAuth(app);
                 db = getFirestore(app);
-                window.KreaNovaBackend = { auth, db, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, sendPasswordResetEmail, doc, setDoc, updateDoc, getDoc, collection, query, where, getDocs, serverTimestamp, onSnapshot };
+                window.KreaNovaBackend = { auth, db, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, sendPasswordResetEmail, doc, setDoc, updateDoc, getDoc, collection, query, where, getDocs, serverTimestamp, onSnapshot, runTransaction };
                 window.KreaNovaBackendError = "";
                 window.KreaNovaBackendReady = true;
                 window.dispatchEvent(new Event('kreanova-backend-ready'));
@@ -81,9 +81,12 @@
         const SPONSOR_BONUS_RATE = 0.40; // 40% dari registrasi Rp 150.000 = Rp 60.000
         const SPONSOR_BONUS_AMOUNT = REGISTRATION_FEE * SPONSOR_BONUS_RATE;
         const MAX_LEVEL = 10;
-        const UPGRADE_SOURCE_LEVEL = 9;
-        const UPGRADE_TARGET_LEVEL = 7; // Ubah ke 8 jika ingin 1 tingkat langsung di atas Level 9
-        const UPGRADE_RATE = 0.20; // 20% dari penghasilan bonus sponsor 40%
+        const REQUIRED_DIRECT_LEGS = ['KIRI', 'TENGAH', 'KANAN'];
+        const UPGRADE_REQUIRED_SPONSORS = 3; // Minimal 3 referral langsung aktif
+        const UPGRADE_SPONSOR_BONUS_THRESHOLD = UPGRADE_REQUIRED_SPONSORS * SPONSOR_BONUS_AMOUNT; // Rp 180.000
+        const UPGRADE_RATE = 0.20; // 20% dari hasil bonus sponsor
+        const UPGRADE_FEE_AMOUNT = Math.round(UPGRADE_SPONSOR_BONUS_THRESHOLD * UPGRADE_RATE); // Rp 36.000
+        const UPGRADE_UPLINE_STEPS = 2; // Naik ke upline kedua di atasnya (2 tingkat di atasnya)
 
         // Helper menghitung level node berdasarkan field `level` atau penelusuran upline
         const getNodeLevelByRefCode = async (refCode) => {
@@ -111,6 +114,259 @@
                 currentCode = data.upline.trim().toUpperCase();
             }
             return steps;
+        };
+
+        // Helper mencari upline pada jumlah langkah tertentu di atas node (mis. upline ke-2 = 2 langkah)
+        const findUplineAtSteps = async (startUplineCode, stepsUp) => {
+            if (!startUplineCode || stepsUp <= 0 || !window.KreaNovaBackend) return null;
+            const { db, collection, query, where, getDocs } = window.KreaNovaBackend;
+            let currentCode = startUplineCode.trim().toUpperCase();
+            const visited = new Set();
+
+            for (let step = 1; step <= stepsUp; step++) {
+                if (!currentCode || visited.has(currentCode)) return null;
+                visited.add(currentCode);
+                const q = query(collection(db, "users"), where("referralCode", "==", currentCode));
+                const snap = await getDocs(q);
+                if (snap.empty) return null;
+
+                const docSnap = snap.docs[0];
+                const data = docSnap.data();
+                if (step === stepsUp) {
+                    return { id: docSnap.id, data };
+                }
+                if (!data.upline || data.upline.trim() === '' || data.upline.trim().toUpperCase() === currentCode) {
+                    return null;
+                }
+                currentCode = data.upline.trim().toUpperCase();
+            }
+            return null;
+        };
+
+        // Helper memeriksa kelayakan upgrade (full 3 kaki aktif & minimal 3 sponsor langsung aktif)
+        const checkUpgradeEligibility = async (memberData) => {
+            const alreadyContributed = Math.max(0, Number(memberData?.upgradeContributionTotal || 0));
+            const remainingUpgradeFee = Math.max(0, UPGRADE_FEE_AMOUNT - alreadyContributed);
+            const fallback = {
+                isUpgraded: Boolean(memberData?.isUpgraded),
+                activeLegs: { KIRI: false, TENGAH: false, KANAN: false },
+                activeLegsCount: 0,
+                hasFullThreeLegs: false,
+                activeSponsorCount: 0,
+                hasEnoughSponsorBonus: false,
+                alreadyContributed,
+                remainingUpgradeFee,
+                eligible: false
+            };
+            if (!window.KreaNovaBackend || !memberData?.referralCode) return fallback;
+
+            const { db, collection, query, where, getDocs } = window.KreaNovaBackend;
+            const qLegs = query(collection(db, "users"), where("upline", "==", memberData.referralCode));
+            const snapLegs = await getDocs(qLegs);
+            const activeLegs = { KIRI: false, TENGAH: false, KANAN: false };
+            snapLegs.forEach(d => {
+                const data = d.data();
+                if (data.status === 'ACTIVE' && REQUIRED_DIRECT_LEGS.includes(data.position)) {
+                    activeLegs[data.position] = true;
+                }
+            });
+
+            const qSponsor = query(collection(db, "users"), where("sponsor", "==", memberData.referralCode));
+            const snapSponsor = await getDocs(qSponsor);
+            let activeSponsorCount = 0;
+            snapSponsor.forEach(d => {
+                if (d.data().status === 'ACTIVE') activeSponsorCount++;
+            });
+
+            const activeLegsCount = REQUIRED_DIRECT_LEGS.filter(leg => activeLegs[leg]).length;
+            const hasFullThreeLegs = activeLegsCount === 3;
+            const hasEnoughSponsorBonus = activeSponsorCount >= UPGRADE_REQUIRED_SPONSORS;
+
+            return {
+                isUpgraded: Boolean(memberData.isUpgraded),
+                activeLegs,
+                activeLegsCount,
+                hasFullThreeLegs,
+                activeSponsorCount,
+                hasEnoughSponsorBonus,
+                alreadyContributed,
+                remainingUpgradeFee,
+                eligible: !memberData.isUpgraded && hasFullThreeLegs && hasEnoughSponsorBonus
+            };
+        };
+
+        // Helper eksekusi upgrade 20% secara atomik ke upline kedua di atasnya
+        const evaluateAndProcessUpgrade = async (memberDocId, memberData) => {
+            if (!window.KreaNovaBackend || !memberDocId || !memberData) return { status: 'invalid' };
+            if (memberData.isUpgraded) return { status: 'already_upgraded', upgraded: true };
+            if (memberData.status !== 'ACTIVE') return { status: 'not_active' };
+
+            const eligibility = await checkUpgradeEligibility(memberData);
+            if (!eligibility.eligible) return { status: 'not_eligible', eligibility };
+
+            const { db, doc, runTransaction } = window.KreaNovaBackend;
+            const targetUpline = await findUplineAtSteps(memberData.upline, UPGRADE_UPLINE_STEPS);
+            const validTarget = (targetUpline && targetUpline.id !== memberDocId) ? targetUpline : null;
+
+            return await runTransaction(db, async (transaction) => {
+                const memberRef = doc(db, "users", memberDocId);
+                const memberSnap = await transaction.get(memberRef);
+                if (!memberSnap.exists()) return { status: 'not_found' };
+
+                const freshMember = memberSnap.data();
+                if (freshMember.isUpgraded) return { status: 'already_upgraded', upgraded: true };
+                if (freshMember.status !== 'ACTIVE') return { status: 'not_active' };
+
+                let targetRef = null;
+                let targetSnap = null;
+                if (validTarget) {
+                    targetRef = doc(db, "users", validTarget.id);
+                    targetSnap = await transaction.get(targetRef);
+                }
+
+                const alreadyContributed = Math.max(0, Number(freshMember.upgradeContributionTotal || 0));
+                const feeToPay = Math.max(0, UPGRADE_FEE_AMOUNT - alreadyContributed);
+                const currentWallet = Number(freshMember.walletAvailable || 0);
+
+                if (currentWallet < feeToPay) {
+                    return { status: 'insufficient_balance', feeToPay, currentWallet };
+                }
+
+                const recipientCode = (targetSnap && targetSnap.exists() && targetSnap.data().referralCode)
+                    ? targetSnap.data().referralCode
+                    : 'KREANOVA';
+
+                transaction.update(memberRef, {
+                    walletAvailable: currentWallet - feeToPay,
+                    isUpgraded: true,
+                    upgradedAt: new Date().toISOString(),
+                    upgradeContributionTotal: alreadyContributed + feeToPay,
+                    upgradeRecipientCode: recipientCode
+                });
+
+                if (targetRef && targetSnap && targetSnap.exists() && feeToPay > 0) {
+                    const targetData = targetSnap.data();
+                    transaction.update(targetRef, {
+                        walletAvailable: Number(targetData.walletAvailable || 0) + feeToPay,
+                        bonusUpgradeTotal: Number(targetData.bonusUpgradeTotal || 0) + feeToPay,
+                        upgradeReceivedCount: Number(targetData.upgradeReceivedCount || 0) + 1
+                    });
+                }
+
+                return {
+                    status: 'upgraded',
+                    upgraded: true,
+                    feeToPay,
+                    recipientCode,
+                    memberName: freshMember.name,
+                    memberCode: freshMember.referralCode
+                };
+            });
+        };
+
+        // Helper mencari slot kosong khusus di jalur kaki bagian luar (KIRI terluar atau KANAN terluar)
+        const findOuterLegSlot = async (startCode, startLevel, leg) => {
+            const { db, collection, query, where, getDocs } = window.KreaNovaBackend;
+            let currentCode = startCode.trim().toUpperCase();
+            let currentLevel = startLevel;
+            let depth = 0;
+            const visited = new Set([currentCode]);
+
+            while (true) {
+                if (currentLevel >= MAX_LEVEL) return null;
+
+                const qSlot = query(collection(db, "users"), where("upline", "==", currentCode));
+                const snapSlot = await getDocs(qSlot);
+
+                let childAtLeg = null;
+                snapSlot.forEach(docSnap => {
+                    if (docSnap.data().position === leg) {
+                        childAtLeg = docSnap.data();
+                    }
+                });
+
+                if (!childAtLeg) {
+                    return { uplineCode: currentCode, position: leg, level: currentLevel + 1, depth };
+                }
+
+                const nextCode = childAtLeg.referralCode ? childAtLeg.referralCode.trim().toUpperCase() : '';
+                if (!nextCode || visited.has(nextCode)) {
+                    throw new Error("Terjadi kerusakan struktur pada upline ini.");
+                }
+                visited.add(nextCode);
+                currentCode = nextCode;
+                currentLevel = (typeof childAtLeg.level === 'number' && childAtLeg.level >= 1)
+                    ? childAtLeg.level
+                    : currentLevel + 1;
+                depth += 1;
+            }
+        };
+
+        // Helper penempatan otomatis: isi KIRI -> TENGAH -> KANAN dulu, lalu spillover khusus jalur luar KIRI/KANAN
+        const findAutoPlacement = async (sponsorCode, preferredPosition = 'OTOMATIS') => {
+            const { db, collection, query, where, getDocs } = window.KreaNovaBackend;
+            const cleanSponsor = sponsorCode.trim().toUpperCase();
+            const sponsorLevel = await getNodeLevelByRefCode(cleanSponsor);
+
+            if (sponsorLevel >= MAX_LEVEL) {
+                throw new Error(`Jaringan sponsor sudah mencapai batas maksimal Level ${MAX_LEVEL}.`);
+            }
+
+            const pref = (preferredPosition || 'OTOMATIS').toUpperCase();
+
+            // Jika memilih jalur luar spesifik (KIRI / KANAN)
+            if (pref === 'KIRI' || pref === 'KANAN') {
+                const slot = await findOuterLegSlot(cleanSponsor, sponsorLevel, pref);
+                if (!slot) {
+                    throw new Error(`Jalur luar ${pref} sudah mencapai batas maksimal Level ${MAX_LEVEL}.`);
+                }
+                return { ...slot, sponsorLeg: pref };
+            }
+
+            const qDirect = query(collection(db, "users"), where("upline", "==", cleanSponsor));
+            const snapDirect = await getDocs(qDirect);
+            const directChildren = { KIRI: null, TENGAH: null, KANAN: null };
+            snapDirect.forEach(docSnap => {
+                const d = docSnap.data();
+                if (REQUIRED_DIRECT_LEGS.includes(d.position)) {
+                    directChildren[d.position] = d;
+                }
+            });
+
+            // Kaki TENGAH hanya boleh diisi jika slot langsung sponsor masih kosong (bagian dalam milik downline)
+            if (pref === 'TENGAH') {
+                if (!directChildren.TENGAH) {
+                    return { uplineCode: cleanSponsor, position: 'TENGAH', sponsorLeg: 'TENGAH', level: sponsorLevel + 1 };
+                }
+                throw new Error("Slot TENGAH sponsor sudah terisi. Pilih Otomatis, Kiri, atau Kanan agar spillover diarahkan ke jalur luar.");
+            }
+
+            // Mode OTOMATIS: pendaftar ke-1..3 mengisi langsung KIRI -> TENGAH -> KANAN
+            for (const leg of REQUIRED_DIRECT_LEGS) {
+                if (!directChildren[leg]) {
+                    return { uplineCode: cleanSponsor, position: leg, sponsorLeg: leg, level: sponsorLevel + 1 };
+                }
+            }
+
+            // Pendaftar ke-4 dst.: spillover HANYA ke jalur luar KIRI atau jalur luar KANAN (bukan bagian dalam/tengah)
+            const leftChild = directChildren.KIRI;
+            const rightChild = directChildren.KANAN;
+            const leftStartLevel = (typeof leftChild.level === 'number' && leftChild.level >= 1) ? leftChild.level : sponsorLevel + 1;
+            const rightStartLevel = (typeof rightChild.level === 'number' && rightChild.level >= 1) ? rightChild.level : sponsorLevel + 1;
+
+            const leftSlot = await findOuterLegSlot(leftChild.referralCode, leftStartLevel, 'KIRI');
+            const rightSlot = await findOuterLegSlot(rightChild.referralCode, rightStartLevel, 'KANAN');
+
+            if (!leftSlot && !rightSlot) {
+                throw new Error(`Jalur luar KIRI dan KANAN sudah mencapai batas maksimal Level ${MAX_LEVEL}.`);
+            }
+            if (leftSlot && !rightSlot) return { ...leftSlot, sponsorLeg: 'KIRI' };
+            if (!leftSlot && rightSlot) return { ...rightSlot, sponsorLeg: 'KANAN' };
+
+            // Pilih jalur luar yang lebih dangkal agar seimbang (ke-4 ke luar KIRI, ke-5 ke luar KANAN)
+            return leftSlot.depth <= rightSlot.depth
+                ? { ...leftSlot, sponsorLeg: 'KIRI' }
+                : { ...rightSlot, sponsorLeg: 'KANAN' };
         };
 
         // --- SISTEM NOTIFIKASI TELEGRAM ---
@@ -306,7 +562,7 @@ Silakan cek Panel Admin untuk Aktivasi!`;
             const initialRef = params.get('ref') ? params.get('ref').toUpperCase() : 'KREANOVA';
 
             const [sponsor, setSponsor] = useState(initialRef);
-            const [position, setPosition] = useState('KIRI');
+            const [position, setPosition] = useState('OTOMATIS');
             const [name, setName] = useState('');
             const [phone, setPhone] = useState('');
             const [email, setEmail] = useState('');
@@ -324,46 +580,16 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                     if (!window.KreaNovaBackend) {
                         throw new Error(window.KreaNovaBackendError || "Sistem belum siap. Pastikan konfigurasi Firebase sudah aktif.");
                     }
-                    const { auth, db, createUserWithEmailAndPassword, doc, setDoc, collection, query, where, getDocs } = window.KreaNovaBackend;
+                    const { auth, db, createUserWithEmailAndPassword, doc, setDoc } = window.KreaNovaBackend;
                     
-                    // 1. CARI POSISI KOSONG TERLEBIH DAHULU SEBELUM MEMBUAT AKUN AUTH
-                    // Ini memperbaiki "Race Condition" yang menyebabkan akun ditendang kembali ke Login saat proses mendaftar.
+                    // 1. CARI POSISI KOSONG TERLEBIH DAHULU (KIRI -> TENGAH -> KANAN, lalu spillover jalur luar KIRI/KANAN)
+                    // Ini mencegah Race Condition yang menyebabkan akun ditendang kembali ke Login saat proses mendaftar.
                     const finalSponsor = (!sponsor || sponsor.trim() === '') ? 'KREANOVA' : sponsor.trim().toUpperCase();
-                    let currentUplineCode = finalSponsor;
-                    let currentUplineLevel = await getNodeLevelByRefCode(currentUplineCode);
-                    let assignedPosition = position.toUpperCase(); 
-
-                    // Loop cerdas untuk auto-spillover (dibatasi sampai MAX_LEVEL)
-                    while (true) {
-                        if (currentUplineLevel >= MAX_LEVEL) {
-                            throw new Error(`Jaringan pada kaki ${assignedPosition} sudah mencapai batas maksimal Level ${MAX_LEVEL}.`);
-                        }
-
-                        const qSlot = query(collection(db, "users"), where("upline", "==", currentUplineCode));
-                        const snapSlot = await getDocs(qSlot);
-                        
-                        let childAtPosition = null;
-                        snapSlot.forEach(docSnap => {
-                            if (docSnap.data().position === assignedPosition) {
-                                childAtPosition = docSnap.data();
-                            }
-                        });
-                        
-                        if (!childAtPosition) {
-                            break; // Ketemu slot kosong, hentikan loop
-                        } else {
-                            // Proteksi anti-infinite loop jika terjadi data error di Firebase
-                            if (childAtPosition.referralCode === currentUplineCode) {
-                                throw new Error("Terjadi kerusakan struktur pada upline ini.");
-                            }
-                            currentUplineCode = childAtPosition.referralCode; // Geser ke bawah
-                            currentUplineLevel = (typeof childAtPosition.level === 'number' && childAtPosition.level >= 1)
-                                ? childAtPosition.level
-                                : currentUplineLevel + 1;
-                        }
-                    }
-
-                    const newMemberLevel = currentUplineLevel + 1;
+                    const placement = await findAutoPlacement(finalSponsor, position);
+                    const currentUplineCode = placement.uplineCode;
+                    const assignedPosition = placement.position;
+                    const resolvedSponsorLeg = placement.sponsorLeg;
+                    const newMemberLevel = placement.level;
 
                     // 2. SETELAH PASTI MENDAPATKAN SLOT KOSONG, BARU KITA BUAT AKUN EMAIL & SANDI
                     const userCredential = await createUserWithEmailAndPassword(auth, email, password);
@@ -382,7 +608,7 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                         sponsor: finalSponsor,
                         upline: currentUplineCode, 
                         position: assignedPosition,
-                        sponsorLeg: position, 
+                        sponsorLeg: resolvedSponsorLeg, 
                         level: newMemberLevel,
                         referralCode: refCode,
                         billAmount: billAmount,
@@ -391,7 +617,11 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                         middleDirects: 0,
                         rightDirects: 0,
                         isQualified: false,
-                        qualifiedPairs: 0, 
+                        qualifiedPairs: 0,
+                        isUpgraded: false,
+                        upgradeContributionTotal: 0,
+                        bonusUpgradeTotal: 0,
+                        upgradeReceivedCount: 0,
                         bankName: "",
                         bankAccount: "",
                         status: "PENDING",
@@ -445,9 +675,10 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                             <div>
                                 <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Posisi Kaki</label>
                                 <select value={position} onChange={e => setPosition(e.target.value)} className="w-full bg-slate-950 border border-slate-800 text-white rounded-xl px-4 py-3 text-sm focus:border-blue-500 outline-none appearance-none">
-                                    <option value="KIRI">Kiri (Left)</option>
-                                    <option value="TENGAH">Tengah (Middle)</option>
-                                    <option value="KANAN">Kanan (Right)</option>
+                                    <option value="OTOMATIS">Otomatis (Kiri → Tengah → Kanan → Luar)</option>
+                                    <option value="KIRI">Kiri (Jalur Luar Kiri)</option>
+                                    <option value="TENGAH">Tengah (Slot Langsung)</option>
+                                    <option value="KANAN">Kanan (Jalur Luar Kanan)</option>
                                 </select>
                             </div>
                             <div>
@@ -493,9 +724,11 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                 activeSponsor: 0,
                 activePairs: 0,
                 level: user?.level || 0,
-                bonusUpgradeReceived: 0,
-                upgradeContribution: 0,
-                lv9LeaderCount: 0
+                activeLegs: { KIRI: false, TENGAH: false, KANAN: false },
+                activeLegsCount: 0,
+                hasFullThreeLegs: false,
+                hasEnoughSponsorBonus: false,
+                remainingUpgradeFee: Math.max(0, UPGRADE_FEE_AMOUNT - Number(user?.upgradeContributionTotal || 0))
             });
             
             const [showWdModal, setShowWdModal] = useState(false);
@@ -504,6 +737,7 @@ Silakan cek Panel Admin untuk Aktivasi!`;
             const [bankAccount, setBankAccount] = useState(user?.bankAccount || '');
             const [wdStatus, setWdStatus] = useState({ type: '', text: '' });
             const [isWdSubmitting, setIsWdSubmitting] = useState(false);
+            const [isUpgrading, setIsUpgrading] = useState(false);
             
             const [wdHistory, setWdHistory] = useState([]);
 
@@ -518,6 +752,10 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                 
                 const fetchStats = async () => {
                     try {
+                        const { db, collection, query, where, getDocs } = window.KreaNovaBackend;
+                        const qSponsor = query(collection(db, "users"), where("sponsor", "==", user.referralCode));
+                        const snap = await getDocs(qSponsor);
+
                         let left = 0, middle = 0, right = 0;
                         let activeLeft = 0, activeMiddle = 0, activeRight = 0;
                         let activeTotal = 0;
@@ -539,45 +777,25 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                             }
                         });
 
-                        // Hitung level member & bonus upgrade (20% dari bonus sponsor 40% leader Level 9 -> upline Level 7)
+                        // Periksa 3 kaki langsung (upline) yang berstatus ACTIVE untuk syarat upgrade
+                        const qLegs = query(collection(db, "users"), where("upline", "==", user.referralCode));
+                        const snapLegs = await getDocs(qLegs);
+                        const activeLegs = { KIRI: false, TENGAH: false, KANAN: false };
+                        snapLegs.forEach(doc => {
+                            const data = doc.data();
+                            if (data.status === 'ACTIVE' && REQUIRED_DIRECT_LEGS.includes(data.position)) {
+                                activeLegs[data.position] = true;
+                            }
+                        });
+
+                        const activeLegsCount = REQUIRED_DIRECT_LEGS.filter(leg => activeLegs[leg]).length;
+                        const hasFullThreeLegs = activeLegsCount === 3;
+                        const hasEnoughSponsorBonus = activeTotal >= UPGRADE_REQUIRED_SPONSORS;
+                        const remainingUpgradeFee = Math.max(0, UPGRADE_FEE_AMOUNT - Number(user.upgradeContributionTotal || 0));
+
                         const myLevel = (typeof user.level === 'number' && user.level >= 1)
                             ? user.level
                             : await getNodeLevelByRefCode(user.referralCode);
-
-                        let bonusUpgradeReceived = 0;
-                        let upgradeContribution = 0;
-                        let lv9LeaderCount = 0;
-
-                        if (myLevel === UPGRADE_TARGET_LEVEL) {
-                            const depthDiff = UPGRADE_SOURCE_LEVEL - UPGRADE_TARGET_LEVEL;
-                            let frontier = [user.referralCode];
-                            for (let step = 0; step < depthDiff; step++) {
-                                const nextFrontier = [];
-                                for (const code of frontier) {
-                                    const qDown = query(collection(db, "users"), where("upline", "==", code));
-                                    const snapDown = await getDocs(qDown);
-                                    snapDown.forEach(d => {
-                                        const ref = d.data().referralCode;
-                                        if (ref && !nextFrontier.includes(ref)) nextFrontier.push(ref);
-                                    });
-                                }
-                                frontier = nextFrontier;
-                                if (frontier.length === 0) break;
-                            }
-
-                            lv9LeaderCount = frontier.length;
-                            for (const lv9Code of frontier) {
-                                const qLv9Sponsor = query(collection(db, "users"), where("sponsor", "==", lv9Code));
-                                const snapLv9Sponsor = await getDocs(qLv9Sponsor);
-                                let lv9ActiveDirects = 0;
-                                snapLv9Sponsor.forEach(d => {
-                                    if (d.data().status === 'ACTIVE') lv9ActiveDirects++;
-                                });
-                                bonusUpgradeReceived += lv9ActiveDirects * SPONSOR_BONUS_AMOUNT * UPGRADE_RATE;
-                            }
-                        } else if (myLevel === UPGRADE_SOURCE_LEVEL) {
-                            upgradeContribution = activeTotal * SPONSOR_BONUS_AMOUNT * UPGRADE_RATE;
-                        }
                         
                         if(isMounted) {
                             setStats({ 
@@ -585,9 +803,11 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                                 activeSponsor: activeTotal,
                                 activePairs: Math.floor(Math.min(activeLeft, activeMiddle, activeRight) / 5),
                                 level: myLevel,
-                                bonusUpgradeReceived,
-                                upgradeContribution,
-                                lv9LeaderCount
+                                activeLegs,
+                                activeLegsCount,
+                                hasFullThreeLegs,
+                                hasEnoughSponsorBonus,
+                                remainingUpgradeFee
                             });
                         }
                     } catch(e) { console.error("Error fetching live stats:", e); }
@@ -595,7 +815,7 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                 
                 fetchStats();
                 return () => { isMounted = false; };
-            }, [user?.referralCode]);
+            }, [user?.referralCode, user?.isUpgraded, user?.walletAvailable, user?.upgradeContributionTotal, user?.bonusUpgradeTotal]);
 
             useEffect(() => {
                 if (!window.KreaNovaBackend || !user?.userId) return;
@@ -614,33 +834,65 @@ Silakan cek Panel Admin untuk Aktivasi!`;
             }, [user?.userId]);
 
             const handleCopy = () => {
-                if (navigator.clipboard && window.isSecureContext) {
-                    navigator.clipboard.writeText(fullLink).then(() => showCopied()).catch(() => fallbackCopy());
-                } else { fallbackCopy(); }
-            };
-
-            const fallbackCopy = () => {
                 try {
-                    const textArea = document.createElement("textarea");
-                    textArea.value = fullLink;
-                    textArea.style.position = "fixed"; document.body.appendChild(textArea);
-                    textArea.focus(); textArea.select();
+                    const el = document.createElement('textarea');
+                    el.value = fullLink;
+                    el.setAttribute('readonly', '');
+                    el.style.position = 'fixed';
+                    el.style.opacity = '0';
+                    document.body.appendChild(el);
+                    el.select();
                     document.execCommand('copy');
-                    document.body.removeChild(textArea);
-                    showCopied();
-                } catch (err) { console.error('Fallback copy error', err); }
+                    document.body.removeChild(el);
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 2000);
+                } catch (err) {
+                    console.error("Gagal menyalin link:", err);
+                }
             };
-
-            const showCopied = () => { setCopied(true); setTimeout(() => setCopied(false), 2000); };
 
             const handleShare = () => {
                 if (navigator.share) {
-                    navigator.share({ text: shareText }).catch(console.error);
+                    navigator.share({
+                        title: 'KreaNova AI',
+                        text: shareText,
+                        url: fullLink
+                    }).catch(() => {});
+                } else {
+                    window.open(`https://wa.me/?text=${encodeURIComponent(shareText)}`, '_blank', 'noopener,noreferrer');
+                }
+            };
+
+            const handleManualUpgrade = async () => {
+                setIsUpgrading(true);
+                setWdStatus({ type: '', text: '' });
+                try {
+                    const result = await evaluateAndProcessUpgrade(user.userId, user);
+                    if (result.status === 'upgraded') {
+                        setWdStatus({
+                            type: 'success',
+                            text: `Upgrade berhasil! ${formatIDR(result.feeToPay)} disalurkan ke upline ${result.recipientCode}. Penarikan dana kini terbuka.`
+                        });
+                    } else if (result.status === 'already_upgraded') {
+                        setWdStatus({ type: 'success', text: 'Akun Anda sudah berstatus Upgrade.' });
+                    } else if (result.status === 'insufficient_balance') {
+                        setWdStatus({ type: 'error', text: `Saldo belum mencukupi untuk biaya upgrade ${formatIDR(result.feeToPay)}.` });
+                    } else {
+                        setWdStatus({ type: 'error', text: 'Syarat full 3 kaki aktif dan minimal 3 sponsor aktif belum terpenuhi.' });
+                    }
+                } catch (err) {
+                    setWdStatus({ type: 'error', text: 'Gagal memproses upgrade: ' + err.message });
+                } finally {
+                    setIsUpgrading(false);
                 }
             };
 
             const handleWithdrawSubmit = async (e) => {
                 e.preventDefault();
+                if (!user?.isUpgraded) {
+                    setWdStatus({ type: 'error', text: 'Penarikan terkunci! Lengkapi syarat full 3 kaki aktif dan selesaikan upgrade 20% terlebih dahulu.' });
+                    return;
+                }
                 const amount = parseInt(wdAmount);
                 
                 if (isNaN(amount) || amount < 80000) {
@@ -682,10 +934,6 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                     });
 
                     setWdStatus({ type: 'success', text: 'Berhasil! Permintaan Tarik Dana telah dikirim ke Admin.' });
-                    
-                    user.walletAvailable -= amount;
-                    user.bankName = bankName;
-                    user.bankAccount = bankAccount;
 
                     setTimeout(() => {
                         setShowWdModal(false);
@@ -700,13 +948,13 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                 }
             };
 
+            const isUpgraded = Boolean(user?.isUpgraded);
             const totalBonusSponsor = stats.activeSponsor * SPONSOR_BONUS_AMOUNT;
-            const totalBonusUpgrade = stats.level === UPGRADE_SOURCE_LEVEL
-                ? stats.upgradeContribution
-                : stats.bonusUpgradeReceived;
-            const totalKomisiBulanIni = stats.level === UPGRADE_SOURCE_LEVEL
-                ? Math.max(0, totalBonusSponsor - stats.upgradeContribution)
-                : totalBonusSponsor + stats.bonusUpgradeReceived;
+            const totalBonusUpgrade = Number(user?.bonusUpgradeTotal || 0);
+            const upgradeContributionTotal = Number(user?.upgradeContributionTotal || 0);
+            const totalKomisiBulanIni = Math.max(0, totalBonusSponsor + totalBonusUpgrade - upgradeContributionTotal);
+            const canTriggerUpgradeNow = !isUpgraded && stats.hasFullThreeLegs && stats.hasEnoughSponsorBonus && (Number(user?.walletAvailable || 0) >= stats.remainingUpgradeFee);
+            const missingLegs = REQUIRED_DIRECT_LEGS.filter(leg => !stats.activeLegs[leg]);
 
             return (
                 <div className="bg-[#f8fafc] -m-4 p-5 min-h-[100dvh] animate-fade-in pb-24 text-slate-900 font-sans">
@@ -755,8 +1003,8 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                             <p className="text-xs uppercase font-bold text-green-100 tracking-wider mb-2 relative z-10">Saldo Tersedia</p>
                             <h3 className="text-4xl font-black relative z-10 text-white drop-shadow-md">{formatIDR(user?.walletAvailable)}</h3>
                         </div>
-                        <button onClick={() => setShowWdModal(true)} className="relative z-10 bg-white/20 hover:bg-white/30 backdrop-blur-sm border border-white/40 px-4 py-3 rounded-2xl flex flex-col items-center justify-center transition-all shadow-lg active:scale-95">
-                            <i className="fas fa-hand-holding-dollar text-2xl mb-1"></i>
+                        <button onClick={() => { setWdStatus({ type: '', text: '' }); setShowWdModal(true); }} className="relative z-10 bg-white/20 hover:bg-white/30 backdrop-blur-sm border border-white/40 px-4 py-3 rounded-2xl flex flex-col items-center justify-center transition-all shadow-lg active:scale-95">
+                            <i className={`fas ${isUpgraded ? 'fa-hand-holding-dollar' : 'fa-lock'} text-2xl mb-1`}></i>
                             <span className="text-[10px] font-bold uppercase tracking-wider mt-1">Tarik Dana</span>
                         </button>
                         <div className="absolute right-0 bottom-0 opacity-10 transform translate-x-1/4 translate-y-1/4">
@@ -798,20 +1046,15 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                              </div>
                              <p className="font-black text-sm pl-1 mb-1">{formatIDR(totalBonusUpgrade)}</p>
                              <div className="text-[9px] text-slate-600 pl-1 mt-0.5 font-semibold space-y-0.5 border-t border-slate-100 pt-1">
-                                 {stats.level === UPGRADE_TARGET_LEVEL ? (
+                                 {isUpgraded ? (
                                      <>
-                                         <p>Dari Lv {UPGRADE_SOURCE_LEVEL} : {stats.lv9LeaderCount} Leader</p>
-                                         <p>Rate : {Math.round(UPGRADE_RATE * 100)}% Bonus Sponsor</p>
-                                     </>
-                                 ) : stats.level === UPGRADE_SOURCE_LEVEL ? (
-                                     <>
-                                         <p>Ke Upline : Level {UPGRADE_TARGET_LEVEL}</p>
-                                         <p>Potongan : {Math.round(UPGRADE_RATE * 100)}% Sponsor</p>
+                                         <p className="text-emerald-600 font-bold">Status : Sudah Upgrade</p>
+                                         <p>Diterima : {user?.upgradeReceivedCount || 0} Leader</p>
                                      </>
                                  ) : (
                                      <>
-                                         <p>Level Anda : {stats.level > 0 ? `Level ${stats.level}` : '-'}</p>
-                                         <p>Maksimal : Level {MAX_LEVEL}</p>
+                                         <p className="text-amber-600 font-bold">Status : Belum Upgrade</p>
+                                         <p>Kaki : {stats.activeLegsCount}/3 · Sponsor : {stats.activeSponsor}/{UPGRADE_REQUIRED_SPONSORS}</p>
                                      </>
                                  )}
                              </div>
@@ -820,53 +1063,43 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                         <div className="bg-[#e6f0e9] p-4 rounded-3xl text-[#113f28] shadow-sm border border-green-200/50 flex flex-col justify-center">
                              <div className="flex items-center gap-3 mb-3">
                                  <div className="w-8 h-8 bg-[#113f28] text-white rounded-full flex items-center justify-center shadow"><i className="fas fa-chart-line text-sm"></i></div>
-                                 <p className="text-[10px] font-bold leading-tight">Total Komisi<br/>Bulan Ini</p>
+                                 <p className="text-[10px] font-bold leading-tight">Total<br/>Komisi</p>
                              </div>
-                             <p className="font-black text-sm pl-1">{formatIDR(totalKomisiBulanIni)}</p>
+                             <p className="font-black text-lg pl-1 drop-shadow-sm">{formatIDR(totalKomisiBulanIni)}</p>
                         </div>
                     </div>
 
-                    <div className="mt-8 mb-4 px-1 flex justify-between items-end">
-                        <h3 className="font-extrabold text-[#113f28] text-xl tracking-tight">Riwayat Penarikan</h3>
-                    </div>
-                    
-                    <div className="space-y-3">
-                        {wdHistory.length === 0 ? (
-                            <div className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm text-center">
-                                <i className="fas fa-receipt text-3xl text-slate-300 mb-2"></i>
-                                <p className="text-xs font-semibold text-slate-500">Belum ada riwayat penarikan dana.</p>
-                            </div>
-                        ) : (
-                            wdHistory.map((wd) => (
-                                <div key={wd.id} className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm flex justify-between items-center">
-                                    <div className="flex items-center gap-3">
-                                        <div className={`w-10 h-10 rounded-full flex items-center justify-center ${wd.status === 'COMPLETED' ? 'bg-emerald-100 text-emerald-600' : wd.status === 'REJECTED' ? 'bg-red-100 text-red-600' : 'bg-amber-100 text-amber-600'}`}>
-                                            <i className={`fas ${wd.status === 'COMPLETED' ? 'fa-check' : wd.status === 'REJECTED' ? 'fa-times' : 'fa-clock'}`}></i>
-                                        </div>
+                    {wdHistory.length > 0 && (
+                        <div className="mt-6">
+                            <h3 className="font-extrabold text-[#113f28] text-lg tracking-tight mb-3 px-1">Riwayat Penarikan</h3>
+                            <div className="space-y-2.5">
+                                {wdHistory.map((wd) => (
+                                    <div key={wd.id} className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm flex items-center justify-between">
                                         <div>
-                                            <p className="text-sm font-bold text-slate-800">{formatIDR(wd.amount)}</p>
-                                            <p className="text-[10px] text-slate-500 font-medium">{wd.bankName} - {wd.bankAccount}</p>
-                                            <p className="text-[9px] text-slate-400 mt-0.5">{new Date(wd.createdAt).toLocaleDateString('id-ID', {day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute:'2-digit'})}</p>
+                                            <p className="font-black text-sm text-[#113f28]">{formatIDR(wd.amount)}</p>
+                                            <p className="text-[10px] text-slate-500 font-semibold">{wd.bankName} · {wd.bankAccount}</p>
+                                            <p className="text-[9px] text-slate-400 mt-0.5">{wd.createdAt ? new Date(wd.createdAt).toLocaleString('id-ID') : ''}</p>
                                         </div>
+                                        <span className={`text-[9px] font-bold px-2.5 py-1 rounded-full ${wd.status === 'COMPLETED' ? 'bg-emerald-100 text-emerald-700' : wd.status === 'REJECTED' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'}`}>
+                                            {wd.status === 'COMPLETED' ? 'SUKSES' : wd.status === 'REJECTED' ? 'DITOLAK' : 'PROSES'}
+                                        </span>
                                     </div>
-                                    <div>
-                                        {wd.status === 'COMPLETED' && <span className="bg-emerald-100 text-emerald-600 px-2.5 py-1 rounded-md text-[9px] font-bold tracking-wide">SUKSES</span>}
-                                        {wd.status === 'PENDING' && <span className="bg-amber-100 text-amber-600 px-2.5 py-1 rounded-md text-[9px] font-bold tracking-wide">PROSES</span>}
-                                        {wd.status === 'REJECTED' && <span className="bg-red-100 text-red-600 px-2.5 py-1 rounded-md text-[9px] font-bold tracking-wide">DITOLAK</span>}
-                                    </div>
-                                </div>
-                            ))
-                        )}
-                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )}
 
                     {showWdModal && (
                         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
                             <div className="bg-slate-900 border border-slate-700 rounded-3xl p-6 w-full max-w-md shadow-2xl relative">
-                                <div className="absolute top-0 right-0 p-4">
-                                    <button onClick={() => setShowWdModal(false)} className="text-slate-400 hover:text-red-400 transition"><i className="fas fa-times text-xl"></i></button>
-                                </div>
-                                <h3 className="text-xl font-bold text-white mb-1"><i className="fas fa-hand-holding-dollar text-emerald-500 mr-2"></i>Tarik Dana</h3>
-                                <p className="text-xs text-slate-400 mb-4">Minimal penarikan adalah <strong className="text-emerald-400">Rp 80.000</strong>.</p>
+                                <button type="button" onClick={() => setShowWdModal(false)} className="absolute top-4 right-4 text-slate-400 hover:text-red-400 transition"><i className="fas fa-times text-xl"></i></button>
+                                <h3 className="text-xl font-bold text-white mb-1"><i className={`fas ${isUpgraded ? 'fa-hand-holding-dollar text-emerald-500' : 'fa-lock text-amber-400'} mr-2`}></i>{isUpgraded ? 'Tarik Dana' : 'Penarikan Terkunci'}</h3>
+                                <p className="text-xs text-slate-400 mb-4">
+                                    {isUpgraded
+                                        ? <>Minimal penarikan adalah <strong className="text-emerald-400">Rp 80.000</strong>.</>
+                                        : <>Selesaikan syarat upgrade <strong className="text-amber-400">20% ({formatIDR(UPGRADE_FEE_AMOUNT)})</strong> ke upline ke-2 untuk membuka fitur penarikan.</>
+                                    }
+                                </p>
                                 
                                 {wdStatus.text && (
                                     <div className={`p-3 rounded-xl mb-4 text-xs text-center border font-bold ${wdStatus.type === 'success' ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/30' : 'bg-red-500/10 text-red-500 border-red-500/30'}`}>
@@ -875,24 +1108,64 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                                     </div>
                                 )}
                                 
-                                <form onSubmit={handleWithdrawSubmit} className="space-y-4">
-                                    <div>
-                                        <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Nominal Penarikan (Rp)</label>
-                                        <input type="number" required value={wdAmount} onChange={(e) => setWdAmount(e.target.value)} min="80000" max={user?.walletAvailable || 0} className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl p-3 text-sm focus:border-emerald-500 outline-none transition" placeholder="Contoh: 100000" />
-                                        <p className="text-[9px] text-slate-500 mt-1">Saldo tersedia: {formatIDR(user?.walletAvailable)}</p>
+                                {!isUpgraded ? (
+                                    <div className="space-y-3">
+                                        <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-3 text-xs">
+                                            <div className="flex items-start gap-3">
+                                                <i className={`fas ${stats.hasFullThreeLegs ? 'fa-check-circle text-emerald-400' : 'fa-circle-notch text-amber-400'} mt-0.5 text-sm`}></i>
+                                                <div>
+                                                    <p className="font-bold text-white">Full 3 Kaki Aktif ({stats.activeLegsCount}/3)</p>
+                                                    <p className="text-[10px] text-slate-400 mt-0.5">
+                                                        {stats.hasFullThreeLegs ? 'Semua kaki langsung (KIRI, TENGAH, KANAN) sudah aktif.' : `Belum aktif: ${missingLegs.join(', ')}`}
+                                                    </p>
+                                                </div>
+                                            </div>
+                                            <div className="flex items-start gap-3">
+                                                <i className={`fas ${stats.hasEnoughSponsorBonus ? 'fa-check-circle text-emerald-400' : 'fa-circle-notch text-amber-400'} mt-0.5 text-sm`}></i>
+                                                <div>
+                                                    <p className="font-bold text-white">Syarat Bonus Sponsor ({stats.activeSponsor}/{UPGRADE_REQUIRED_SPONSORS})</p>
+                                                    <p className="text-[10px] text-slate-400 mt-0.5">{formatIDR(totalBonusSponsor)} / {formatIDR(UPGRADE_SPONSOR_BONUS_THRESHOLD)}</p>
+                                                </div>
+                                            </div>
+                                            <div className="flex items-start gap-3">
+                                                <i className={`fas ${(Number(user?.walletAvailable || 0) >= stats.remainingUpgradeFee) ? 'fa-check-circle text-emerald-400' : 'fa-circle-notch text-amber-400'} mt-0.5 text-sm`}></i>
+                                                <div>
+                                                    <p className="font-bold text-white">Biaya Upgrade 20%: {formatIDR(stats.remainingUpgradeFee)}</p>
+                                                    <p className="text-[10px] text-slate-400 mt-0.5">Saldo Anda: {formatIDR(user?.walletAvailable || 0)}</p>
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        {canTriggerUpgradeNow ? (
+                                            <button type="button" onClick={handleManualUpgrade} disabled={isUpgrading} className="w-full bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-white font-bold py-4 rounded-xl shadow-lg transition-all text-xs sm:text-sm">
+                                                {isUpgrading ? <i className="fas fa-circle-notch fa-spin text-lg"></i> : <><i className="fas fa-arrow-up-right-dots mr-2"></i>Upgrade Sekarang ({formatIDR(stats.remainingUpgradeFee)})</>}
+                                            </button>
+                                        ) : (
+                                            <button type="button" disabled className="w-full bg-slate-800 text-slate-500 border border-slate-700 font-bold py-4 rounded-xl cursor-not-allowed text-xs">
+                                                <i className="fas fa-lock mr-2"></i>Syarat Upgrade Belum Terpenuhi
+                                            </button>
+                                        )}
                                     </div>
-                                    <div>
-                                        <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Nama Bank / E-Wallet</label>
-                                        <input type="text" required value={bankName} onChange={(e) => setBankName(e.target.value)} className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl p-3 text-sm focus:border-emerald-500 outline-none transition" placeholder="Contoh: BCA / DANA / OVO" />
-                                    </div>
-                                    <div>
-                                        <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Nomor Rekening / HP Tujuan</label>
-                                        <input type="text" required value={bankAccount} onChange={(e) => setBankAccount(e.target.value)} className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl p-3 text-sm focus:border-emerald-500 outline-none transition" placeholder="Masukkan nomor rekening/hp..." />
-                                    </div>
-                                    <button type="submit" disabled={isWdSubmitting || user?.walletAvailable < 80000} className="w-full bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold py-4 rounded-xl shadow-lg mt-2 transition-all">
-                                        {isWdSubmitting ? <i className="fas fa-circle-notch fa-spin text-lg"></i> : "Ajukan Penarikan Sekarang"}
-                                    </button>
-                                </form>
+                                ) : (
+                                    <form onSubmit={handleWithdrawSubmit} className="space-y-4">
+                                        <div>
+                                            <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Nominal Penarikan (Rp)</label>
+                                            <input type="number" required value={wdAmount} onChange={(e) => setWdAmount(e.target.value)} min="80000" max={user?.walletAvailable || 0} className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl p-3 text-sm focus:border-emerald-500 outline-none transition" placeholder="Contoh: 100000" />
+                                            <p className="text-[9px] text-slate-500 mt-1">Saldo tersedia: {formatIDR(user?.walletAvailable)}</p>
+                                        </div>
+                                        <div>
+                                            <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Nama Bank / E-Wallet</label>
+                                            <input type="text" required value={bankName} onChange={(e) => setBankName(e.target.value)} className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl p-3 text-sm focus:border-emerald-500 outline-none transition" placeholder="Contoh: BCA / DANA / OVO" />
+                                        </div>
+                                        <div>
+                                            <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Nomor Rekening / HP Tujuan</label>
+                                            <input type="text" required value={bankAccount} onChange={(e) => setBankAccount(e.target.value)} className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl p-3 text-sm focus:border-emerald-500 outline-none transition" placeholder="Masukkan nomor rekening/hp..." />
+                                        </div>
+                                        <button type="submit" disabled={isWdSubmitting || user?.walletAvailable < 80000} className="w-full bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold py-4 rounded-xl shadow-lg mt-2 transition-all">
+                                            {isWdSubmitting ? <i className="fas fa-circle-notch fa-spin text-lg"></i> : "Ajukan Penarikan Sekarang"}
+                                        </button>
+                                    </form>
+                                )}
                             </div>
                         </div>
                     )}
@@ -952,6 +1225,50 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                 setUnlockedFields(prev => (prev[field] ? prev : { ...prev, [field]: true }));
             };
 
+            const fetchTree = useCallback(async () => {
+                if (!window.KreaNovaBackend || !viewRoot?.referralCode) return;
+                setLoadingTree(true);
+                try {
+                    const { db, collection, query, where, getDocs } = window.KreaNovaBackend;
+                    const q = query(collection(db, "users"), where("upline", "==", viewRoot.referralCode));
+                    const snap = await getDocs(q);
+                    let l = null, m = null, r = null;
+                    snap.forEach(docSnap => {
+                        const d = { id: docSnap.id, ...docSnap.data() };
+                        if (d.position === 'KIRI') l = d;
+                        if (d.position === 'TENGAH') m = d;
+                        if (d.position === 'KANAN') r = d;
+                    });
+                    setLeftNode(l);
+                    setMiddleNode(m);
+                    setRightNode(r);
+
+                    const lvl = (typeof viewRoot.level === 'number' && viewRoot.level >= 1)
+                        ? viewRoot.level
+                        : await getNodeLevelByRefCode(viewRoot.referralCode);
+                    setViewRootLevel(lvl);
+                } catch (err) {
+                    console.error("Error fetching network tree:", err);
+                } finally {
+                    setLoadingTree(false);
+                }
+            }, [viewRoot?.referralCode, viewRoot?.level]);
+
+            useEffect(() => {
+                if (user && history.length === 0) {
+                    setViewRoot(user);
+                }
+            }, [user, history.length]);
+
+            useEffect(() => {
+                fetchTree();
+            }, [fetchTree]);
+
+            const handleDrillDown = (nodeData) => {
+                setHistory(prev => [...prev, viewRoot]);
+                setViewRoot(nodeData);
+            };
+
             const handleGoUp = () => {
                 if(history.length === 0) return;
                 const newHistory = [...history];
@@ -991,7 +1308,8 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                         referralCode: refCode,
                         billAmount: billAmount,
                         walletAvailable: 0, leftDirects: 0, middleDirects: 0, rightDirects: 0,
-                        isQualified: false, bankName: "", bankAccount: "",
+                        isQualified: false, isUpgraded: false, upgradeContributionTotal: 0, bonusUpgradeTotal: 0, upgradeReceivedCount: 0,
+                        bankName: "", bankAccount: "",
                         status: "PENDING",
                         createdAt: new Date().toISOString()
                     };
@@ -1469,6 +1787,19 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                     if (typeof unsub === 'function') unsub(); 
                 };
             }, []);
+
+            // Sinkronkan perubahan data user secara real-time (saldo, status aktif, dan status upgrade)
+            useEffect(() => {
+                const uid = user?.userId || user?.uid;
+                if (!uid || !window.KreaNovaBackend || !window.KreaNovaBackend.onSnapshot) return;
+                const { db, doc, onSnapshot } = window.KreaNovaBackend;
+                const unsubDoc = onSnapshot(doc(db, "users", uid), (docSnap) => {
+                    if (docSnap.exists()) {
+                        setUser(docSnap.data());
+                    }
+                }, (err) => console.error("Realtime user sync error:", err));
+                return () => unsubDoc();
+            }, [user?.userId, user?.uid]);
 
             const handleLogout = async () => {
                 if (window.KreaNovaBackend) {
