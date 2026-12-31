@@ -3364,6 +3364,11 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                                 Masuk ke Dasbor
                             </button>
                         </form>
+                    </div>
+                </div>
+            );
+        };
+
         const readAdminSession = () => {
             try { return sessionStorage.getItem('adminLoggedIn') === 'true'; } catch (err) { return false; }
         };
@@ -3747,7 +3752,7 @@ module.exports = function handler(req, res) {
      */
     (function () {
       'use strict';
-      const STORAGE_KEY = 'kreanova_canvas_files_v5';
+      const STORAGE_KEY = 'kreanova_canvas_files_v6';
       const THEME_KEY = 'kreanova_canvas_theme_v1';
 
       // Ambil template awal (textarea dipakai agar tag script di dalam masing-masing file tetap utuh)
