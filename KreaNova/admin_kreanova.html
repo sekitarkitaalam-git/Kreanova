@@ -161,9 +161,11 @@
                 for (const spDoc of snapSponsor.docs) {
                     const spData = spDoc.data();
                     let newLeft = spData.leftDirects || 0;
+                    let newMiddle = spData.middleDirects || 0;
                     let newRight = spData.rightDirects || 0;
                     const legToIncrement = memberData.sponsorLeg || memberData.position;
                     if (legToIncrement === 'KIRI') newLeft += 1;
+                    if (legToIncrement === 'TENGAH') newMiddle += 1;
                     if (legToIncrement === 'KANAN') newRight += 1;
 
                     const spLevel = (typeof spData.level === 'number' && spData.level >= 1)
@@ -187,6 +189,7 @@
                     const spUpdate = {
                         walletAvailable: (spData.walletAvailable || 0) + sponsorNetBonus,
                         leftDirects: newLeft,
+                        middleDirects: newMiddle,
                         rightDirects: newRight
                     };
                     if (spLevel > 0) spUpdate.level = spLevel;
@@ -386,7 +389,7 @@
                         level: newMemberLevel,
                         referralCode: refCode,
                         billAmount: billAmount,
-                        walletAvailable: 0, leftDirects: 0, rightDirects: 0,
+                        walletAvailable: 0, leftDirects: 0, middleDirects: 0, rightDirects: 0,
                         isQualified: false, qualifiedPairs: 0, bankName: "", bankAccount: "",
                         status: status,
                         bonusDistributed: false,
@@ -439,6 +442,7 @@
                                         <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Posisi Kaki</label>
                                         <select value={position} onChange={e => setPosition(e.target.value)} className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-4 py-3 text-sm focus:border-emerald-500 outline-none appearance-none">
                                             <option value="KIRI">Tim Kiri (Left)</option>
+                                            <option value="TENGAH">Tim Tengah (Middle)</option>
                                             <option value="KANAN">Tim Kanan (Right)</option>
                                         </select>
                                     </div>
@@ -740,7 +744,7 @@
                                                 <td className="p-3 md:p-4">
                                                     <p className="font-bold text-slate-300 font-mono text-[10px]">Sponsor: <span className="text-blue-400">{u.sponsor || 'KREANOVA'}</span></p>
                                                     <p className="font-bold text-slate-300 font-mono text-[10px] mt-0.5">Upline: <span className="text-emerald-400">{u.upline || '-'}</span></p>
-                                                    <span className={`text-[9px] font-bold px-2 py-0.5 rounded mt-1 inline-block ${u.position === 'KIRI' ? 'bg-blue-500/20 text-blue-400 border border-blue-500/30' : 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'}`}>{u.position || 'KIRI'}</span>
+                                                    <span className={`text-[9px] font-bold px-2 py-0.5 rounded mt-1 inline-block ${u.position === 'KIRI' ? 'bg-blue-500/20 text-blue-400 border border-blue-500/30' : u.position === 'TENGAH' ? 'bg-purple-500/20 text-purple-400 border border-purple-500/30' : 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'}`}>{u.position || 'KIRI'}</span>
                                                 </td>
                                                 <td className="p-3 md:p-4 font-mono font-bold text-white">
                                                     <p className="text-slate-300 text-[10px]">Tgh: {formatIDR(u.billAmount)}</p>
@@ -810,6 +814,7 @@
                                             <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Posisi Kaki</label>
                                             <select value={editData.position} onChange={e => setEditData({...editData, position: e.target.value})} className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-3 py-2.5 text-xs focus:border-blue-500 outline-none">
                                                 <option value="KIRI">Tim Kiri (Left)</option>
+                                                <option value="TENGAH">Tim Tengah (Middle)</option>
                                                 <option value="KANAN">Tim Kanan (Right)</option>
                                             </select>
                                         </div>
