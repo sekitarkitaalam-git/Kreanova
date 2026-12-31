@@ -146,14 +146,31 @@
         };
 
         // Membaca peringkat upgrade member (terpisah dari kedalaman pohon jaringan `level`)
+        // Memverifikasi riwayat upgrade agar akun skema lama (30%) tidak terjebak tanpa tombol Upgrade 50%
         const getMemberUpgradeLevel = (memberData, bonusConfig = DEFAULT_BONUS_CONFIG) => {
             if (!memberData) return 1;
             const cfg = getActiveBonusConfig(bonusConfig);
             const saved = Number(memberData.upgradeLevel);
-            if (Number.isFinite(saved) && saved >= 1) return Math.min(MAX_LEVEL, Math.floor(saved));
+            if (!Number.isFinite(saved) || saved < 2) return 1;
+
+            const maxSaved = Math.min(MAX_LEVEL, Math.floor(saved));
+            const history = Array.isArray(memberData.upgradeHistory) ? memberData.upgradeHistory : [];
             const paid = Math.max(0, Number(memberData.upgradeContributionTotal || 0));
-            if (memberData.isUpgraded && paid >= cfg.tiers[0].upgradeFee) return 2;
-            return 1;
+
+            let verifiedLevel = 1;
+            for (const tier of cfg.tiers) {
+                if (tier.toLevel > maxSaved) break;
+                const matchedEntry = history.find(h =>
+                    Number(h.toLevel) === tier.toLevel &&
+                    (Number(h.schemaVersion) >= 2 || Number(h.feePaid) >= tier.upgradeFee || Number(h.upgradePercent) === cfg.upgradePercent)
+                );
+                if (matchedEntry || paid >= getCumulativeUpgradeFeeUntil(tier.toLevel, cfg)) {
+                    verifiedLevel = tier.toLevel;
+                } else {
+                    break;
+                }
+            }
+            return verifiedLevel;
         };
 
         const getNextUpgradeTier = (currentUpgradeLevel, bonusConfig = DEFAULT_BONUS_CONFIG) => {
@@ -185,8 +202,11 @@
                 return { upgradeLevel, unlocked: true, lockedReason: null, isUnlimited: true, cumulativeProfitQuota: null, totalWithdrawn, remainingQuota: walletAvailable, maxWithdrawable: walletAvailable, withdrawnLevels };
             }
 
+            const hasExplicitQuota = memberData?.activeWdQuota !== undefined && memberData?.activeWdQuota !== null && Number.isFinite(Number(memberData.activeWdQuota));
             const cumulativeProfitQuota = cfg.tiers.reduce((sum, t) => (t.toLevel <= upgradeLevel ? sum + t.profit : sum), 0);
-            const remainingQuota = Math.max(0, cumulativeProfitQuota - totalWithdrawn);
+            const remainingQuota = hasExplicitQuota
+                ? Math.max(0, Number(memberData.activeWdQuota))
+                : Math.max(0, cumulativeProfitQuota - totalWithdrawn);
             const hasWithdrawnAtCurrentLevel = withdrawnLevels.includes(upgradeLevel) || lastWithdrawnLevel >= upgradeLevel;
 
             if (hasWithdrawnAtCurrentLevel) {
@@ -194,20 +214,6 @@
                     upgradeLevel,
                     unlocked: false,
                     lockedReason: 'already_withdrawn_level',
-                    isUnlimited: false,
-                    cumulativeProfitQuota,
-                    totalWithdrawn,
-                    remainingQuota,
-                    maxWithdrawable: 0,
-                    withdrawnLevels
-                };
-            }
-
-            if (remainingQuota <= 0) {
-                return {
-                    upgradeLevel,
-                    unlocked: false,
-                    lockedReason: 'quota_exhausted',
                     isUnlimited: false,
                     cumulativeProfitQuota,
                     totalWithdrawn,
@@ -291,9 +297,7 @@
             const currentUpgradeLevel = getMemberUpgradeLevel(memberData, cfg);
             const nextTier = getNextUpgradeTier(currentUpgradeLevel, cfg);
             const alreadyContributed = Math.max(0, Number(memberData?.upgradeContributionTotal || 0));
-            const cumulativeRequired = nextTier ? getCumulativeUpgradeFeeUntil(nextTier.toLevel, cfg) : alreadyContributed;
-            const remainingUpgradeFee = nextTier ? Math.max(0, cumulativeRequired - alreadyContributed) : 0;
-            const bonusUpgradeTotal = Math.max(0, Number(memberData?.bonusUpgradeTotal || 0));
+            const remainingUpgradeFee = nextTier ? nextTier.upgradeFee : 0;
 
             const fallback = {
                 currentUpgradeLevel,
@@ -337,8 +341,11 @@
             const activeLegsCount = REQUIRED_DIRECT_LEGS.filter(leg => activeLegs[leg]).length;
             const hasFullThreeLegs = activeLegsCount === 3;
             const activeSponsorBonus = activeSponsorCount * cfg.sponsorBonusAmount;
-            // Level 1 -> 2 wajib memenuhi target bonus sponsor langsung; level berikutnya menghitung total bonus sponsor + bonus upgrade
-            const earnedForTier = currentUpgradeLevel === 1 ? activeSponsorBonus : (activeSponsorBonus + bonusUpgradeTotal);
+            const wdState = getWithdrawAllowance(memberData, cfg);
+            const reservedForWd = (wdState.unlocked && !wdState.isUnlimited) ? wdState.remainingQuota : 0;
+            const availableCycleFunds = Math.max(0, Math.max(0, Number(memberData?.walletAvailable || 0)) - reservedForWd);
+            // Level 1 -> 2 wajib memenuhi target bonus sponsor langsung; level berikutnya menunggu dana siklus baru (hasil upgrade downline)
+            const earnedForTier = currentUpgradeLevel === 1 ? activeSponsorBonus : availableCycleFunds;
             const hasEnoughBonus = earnedForTier >= nextTier.targetSponsor;
 
             return {
@@ -400,8 +407,7 @@
                 }
 
                 const alreadyContributed = Math.max(0, Number(freshMember.upgradeContributionTotal || 0));
-                const cumulativeRequired = getCumulativeUpgradeFeeUntil(targetTier.toLevel, cfg);
-                const feeToPay = Math.max(0, cumulativeRequired - alreadyContributed);
+                const feeToPay = targetTier.upgradeFee;
                 const currentWallet = Number(freshMember.walletAvailable || 0);
 
                 if (currentWallet < feeToPay) {
@@ -416,16 +422,33 @@
                 const nextHistory = [
                     ...prevHistory,
                     {
+                        id: 'UPG' + Date.now(),
+                        schemaVersion: 2,
                         fromLevel: targetTier.fromLevel,
                         toLevel: targetTier.toLevel,
                         roman: targetTier.roman,
+                        targetSponsor: targetTier.targetSponsor,
                         feePaid: feeToPay,
+                        profitUnlocked: targetTier.profit,
                         upgradePercent: cfg.upgradePercent,
                         sponsorPercent: cfg.sponsorPercent,
                         recipientCode,
                         upgradedAt: new Date().toISOString()
                     }
                 ];
+
+                const prevWithdrawnLevels = Array.isArray(freshMember.withdrawnLevels)
+                    ? freshMember.withdrawnLevels.map(Number).filter(n => Number.isFinite(n))
+                    : [];
+                const nextWithdrawnLevels = prevWithdrawnLevels.filter(lvl => lvl !== targetTier.toLevel);
+                const prevLastLevel = Number(freshMember.lastWithdrawnLevel || 0);
+                const nextLastLevel = prevLastLevel >= targetTier.toLevel
+                    ? (nextWithdrawnLevels.length > 0 ? Math.max(...nextWithdrawnLevels) : 0)
+                    : prevLastLevel;
+                const prevOpenQuota = (freshLevel >= 2 && !prevWithdrawnLevels.includes(freshLevel))
+                    ? Math.max(0, Number(freshMember.activeWdQuota || 0))
+                    : 0;
+                const nextActiveWdQuota = prevOpenQuota + targetTier.profit;
 
                 transaction.update(memberRef, {
                     walletAvailable: currentWallet - feeToPay,
@@ -434,7 +457,11 @@
                     upgradedAt: new Date().toISOString(),
                     upgradeContributionTotal: alreadyContributed + feeToPay,
                     upgradeRecipientCode: recipientCode,
-                    upgradeHistory: nextHistory
+                    upgradeHistory: nextHistory,
+                    activeWdLevel: targetTier.toLevel,
+                    activeWdQuota: nextActiveWdQuota,
+                    withdrawnLevels: nextWithdrawnLevels,
+                    lastWithdrawnLevel: nextLastLevel
                 });
 
                 if (targetRef && targetSnap && targetSnap.exists() && feeToPay > 0) {
@@ -927,11 +954,13 @@ Silakan cek Panel Admin untuk Aktivasi!`;
             });
             
             const [showWdModal, setShowWdModal] = useState(false);
+            const [showUpgradeConfirm, setShowUpgradeConfirm] = useState(false);
             const [showTierTable, setShowTierTable] = useState(false);
             const [wdAmount, setWdAmount] = useState('');
             const [bankName, setBankName] = useState(user?.bankName || '');
             const [bankAccount, setBankAccount] = useState(user?.bankAccount || '');
             const [wdStatus, setWdStatus] = useState({ type: '', text: '' });
+            const [dashboardNotice, setDashboardNotice] = useState({ type: '', text: '' });
             const [isWdSubmitting, setIsWdSubmitting] = useState(false);
             const [isUpgrading, setIsUpgrading] = useState(false);
             
@@ -1090,21 +1119,33 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                     setBonusConfig(liveConfig);
                     const result = await evaluateAndProcessUpgrade(activeUid, user, liveConfig);
                     if (result.status === 'upgraded') {
-                        setWdStatus({
-                            type: 'success',
-                            text: `Upgrade ke Level ${result.newLevel} (${result.roman}) berhasil! ${formatIDR(result.feeToPay)} disalurkan ke upline ${result.recipientCode}.`
-                        });
+                        const msg = `Upgrade ${liveConfig.upgradePercent}% ke Level ${result.newLevel} (${result.roman}) berhasil! Dana ${formatIDR(result.feeToPay)} dipindahkan ke Riwayat Dana Upgrade (tujuan: ${result.recipientCode}). Fitur Tarik Dana kini terbuka!`;
+                        setWdStatus({ type: 'success', text: msg });
+                        setDashboardNotice({ type: 'success', text: msg });
+                        setShowUpgradeConfirm(false);
+                        setTimeout(() => setDashboardNotice({ type: '', text: '' }), 6000);
                     } else if (result.status === 'already_max') {
                         setWdStatus({ type: 'success', text: `Akun Anda sudah berada di level maksimal (Level ${MAX_LEVEL}).` });
+                        setShowUpgradeConfirm(false);
                     } else if (result.status === 'already_upgraded') {
                         setWdStatus({ type: 'success', text: `Akun Anda sudah naik ke Level ${result.newLevel}.` });
+                        setShowUpgradeConfirm(false);
                     } else if (result.status === 'insufficient_balance') {
-                        setWdStatus({ type: 'error', text: `Saldo belum mencukupi untuk biaya upgrade ${formatIDR(result.feeToPay)}.` });
+                        const err = `Saldo belum mencukupi untuk biaya upgrade ${formatIDR(result.feeToPay)}.`;
+                        setWdStatus({ type: 'error', text: err });
+                        setDashboardNotice({ type: 'error', text: err });
+                        setShowUpgradeConfirm(false);
                     } else {
-                        setWdStatus({ type: 'error', text: 'Syarat full 3 kaki aktif (termasuk spillover) dan target bonus level berikutnya belum terpenuhi.' });
+                        const err = 'Syarat full 3 kaki aktif (termasuk spillover) dan target bonus level berikutnya belum terpenuhi.';
+                        setWdStatus({ type: 'error', text: err });
+                        setDashboardNotice({ type: 'error', text: err });
+                        setShowUpgradeConfirm(false);
                     }
                 } catch (err) {
-                    setWdStatus({ type: 'error', text: 'Gagal memproses upgrade: ' + err.message });
+                    const msg = 'Gagal memproses upgrade: ' + err.message;
+                    setWdStatus({ type: 'error', text: msg });
+                    setDashboardNotice({ type: 'error', text: msg });
+                    setShowUpgradeConfirm(false);
                 } finally {
                     setIsUpgrading(false);
                 }
@@ -1119,17 +1160,24 @@ Silakan cek Panel Admin untuk Aktivasi!`;
             const wdAllowance = getWithdrawAllowance(user, bonusConfig);
             const isLockedAfterWd = wdAllowance.lockedReason === 'already_withdrawn_level';
             const isQuotaExhausted = wdAllowance.lockedReason === 'quota_exhausted';
+            const walletAvailable = Math.max(0, Number(user?.walletAvailable || 0));
             const totalBonusSponsor = stats.activeSponsor * bonusConfig.sponsorBonusAmount;
             const totalBonusUpgrade = Number(user?.bonusUpgradeTotal || 0);
             const upgradeContributionTotal = Number(user?.upgradeContributionTotal || 0);
+            // Saldo aktif pada kartu Jumlah Bonus Sponsor: berkurang 50% saat upgrade, kembali 0 setelah WD, dan terisi lagi saat downline upgrade
+            const activeBonusDisplay = walletAvailable;
             const totalKomisiBulanIni = Math.max(0, totalBonusSponsor + totalBonusUpgrade - upgradeContributionTotal);
-            const earnedForNextTier = upgradeLevel === 1 ? totalBonusSponsor : (totalBonusSponsor + totalBonusUpgrade);
-            const cumulativeRequiredNext = nextTier ? getCumulativeUpgradeFeeUntil(nextTier.toLevel, bonusConfig) : upgradeContributionTotal;
-            const remainingUpgradeFee = nextTier ? Math.max(0, cumulativeRequiredNext - upgradeContributionTotal) : 0;
+            const reservedForCurrentWd = (wdAllowance.unlocked && !wdAllowance.isUnlimited) ? wdAllowance.remainingQuota : 0;
+            const earnedForNextTier = upgradeLevel === 1 ? totalBonusSponsor : Math.max(0, walletAvailable - reservedForCurrentWd);
+            const remainingUpgradeFee = nextTier ? nextTier.upgradeFee : 0;
             const hasEnoughBonusForNext = nextTier ? (earnedForNextTier >= nextTier.targetSponsor) : false;
-            const hasEnoughWalletForNext = nextTier ? (Number(user?.walletAvailable || 0) >= remainingUpgradeFee) : false;
+            const hasEnoughWalletForNext = nextTier ? (walletAvailable >= remainingUpgradeFee) : false;
             const canTriggerUpgradeNow = Boolean(nextTier) && stats.hasFullThreeLegs && hasEnoughBonusForNext && hasEnoughWalletForNext;
             const missingLegs = REQUIRED_DIRECT_LEGS.filter(leg => !stats.activeLegs[leg]);
+            const upgradeHistory = Array.isArray(user?.upgradeHistory)
+                ? [...user.upgradeHistory].sort((a, b) => new Date(b.upgradedAt || 0) - new Date(a.upgradedAt || 0))
+                : [];
+            const totalRecordedUpgradeHistory = upgradeHistory.reduce((sum, item) => sum + Number(item.feePaid || 0), 0);
 
             const handleWithdrawSubmit = async (e) => {
                 e.preventDefault();
@@ -1224,6 +1272,7 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                         transaction.update(userRef, {
                             walletAvailable: freshWallet - amount,
                             totalWithdrawn: freshWithdrawn + amount,
+                            activeWdQuota: freshAllowance.upgradeLevel < MAX_LEVEL ? 0 : Math.max(0, freshAllowance.remainingQuota - amount),
                             withdrawnLevels: nextWithdrawnLevels,
                             lastWithdrawnLevel: nextLastLevel,
                             bankName: bankName.trim(),
@@ -1252,6 +1301,15 @@ Silakan cek Panel Admin untuk Aktivasi!`;
 
             return (
                 <div className="bg-[#f8fafc] -m-4 p-5 min-h-[100dvh] animate-fade-in pb-24 text-slate-900 font-sans">
+                    {dashboardNotice.text && (
+                        <div className={`p-3.5 rounded-2xl mb-4 text-xs font-bold border shadow-sm animate-fade-in flex items-start justify-between gap-2 ${dashboardNotice.type === 'success' ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-red-50 text-red-700 border-red-200'}`}>
+                            <span>
+                                <i className={`fas ${dashboardNotice.type === 'success' ? 'fa-check-circle text-emerald-600' : 'fa-exclamation-circle text-red-500'} mr-1.5`}></i>
+                                {dashboardNotice.text}
+                            </span>
+                            <button type="button" onClick={() => setDashboardNotice({ type: '', text: '' })} className="text-current opacity-60 hover:opacity-100 shrink-0"><i className="fas fa-times"></i></button>
+                        </div>
+                    )}
                     <div className="mb-4 flex justify-between items-start gap-3">
                         <div className="min-w-0">
                             <p className="text-sm text-slate-600 mb-1">Selamat datang kembali,</p>
@@ -1275,75 +1333,66 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                     </div>
 
                     {/* Kartu Pencapaian Tingkat Level Member */}
-                    <div className="bg-gradient-to-r from-[#113f28] to-[#1d5e3c] rounded-2xl p-4 mb-5 text-white shadow-lg border border-[#d4af37]/40 relative overflow-hidden">
-                        <div className="flex items-center justify-between gap-2 relative z-10">
-                            <div className="flex items-center gap-3 min-w-0">
-                                <div className="w-10 h-10 rounded-xl bg-[#d4af37]/20 border border-[#d4af37]/60 flex items-center justify-center shrink-0">
-                                    <i className={`fas ${upgradeLevel >= MAX_LEVEL ? 'fa-crown' : 'fa-award'} text-[#f6d365] text-lg`}></i>
+                    <div className="bg-[#297839] rounded-3xl p-6 mb-6 text-white shadow-2xl relative overflow-hidden">
+                        <div className="flex justify-between items-center gap-3 relative z-10">
+                            <div className="min-w-0">
+                                <p className="text-xs uppercase font-bold text-green-100 tracking-wider mb-1">Saldo Tersedia</p>
+                                <h3 className="text-3xl sm:text-4xl font-black text-white drop-shadow-md truncate">{formatIDR(walletAvailable)}</h3>
+                                {nextTier && !wdAllowance.unlocked && (
+                                    <p className="text-[10px] text-green-100/90 font-semibold mt-1">
+                                        {canTriggerUpgradeNow
+                                            ? `Aktifkan Upgrade ${bonusConfig.upgradePercent}% dulu untuk membuka WD`
+                                            : `Upgrade Lv ${nextTier.roman}: ${formatIDR(earnedForNextTier)} / ${formatIDR(nextTier.targetSponsor)}`}
+                                    </p>
+                                )}
+                            </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2.5 mt-4 relative z-10">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setWdStatus({ type: '', text: '' });
+                                    if (canTriggerUpgradeNow) {
+                                        setShowUpgradeConfirm(true);
+                                    } else {
+                                        setShowTierTable(false);
+                                        setShowWdModal(true);
+                                    }
+                                }}
+                                className={`px-3 py-3 rounded-2xl flex items-center justify-center gap-2 transition-all shadow-lg active:scale-95 border font-extrabold text-[11px] ${
+                                    canTriggerUpgradeNow
+                                        ? 'bg-gradient-to-r from-[#d4af37] to-[#f6d365] text-slate-950 border-yellow-200 animate-pulse'
+                                        : 'bg-white/15 hover:bg-white/25 text-white/90 border-white/30'
+                                }`}
+                            >
+                                <i className={`fas ${nextTier ? 'fa-arrow-circle-up' : 'fa-crown'} text-base`}></i>
+                                <div className="text-left leading-tight">
+                                    <span className="block uppercase tracking-wider text-[10px]">
+                                        {nextTier ? `Upgrade ${bonusConfig.upgradePercent}%` : 'Level Maks'}
+                                    </span>
+                                    <span className={`block text-[8px] font-bold ${canTriggerUpgradeNow ? 'text-slate-900' : 'text-green-100/80'}`}>
+                                        {nextTier ? (canTriggerUpgradeNow ? `Bayar ${formatIDR(remainingUpgradeFee)}` : `Lv ${nextTier.roman} · Belum Siap`) : 'Tercapai'}
+                                    </span>
                                 </div>
-                                <div className="min-w-0">
-                                    <p className="text-[9px] font-bold uppercase tracking-widest text-emerald-200">Tingkat Level Anda</p>
-                                    <div className="flex items-center gap-1.5 flex-wrap">
-                                        <p className="text-base font-black text-white leading-tight">Level {upgradeLevel} ({currentLevelRoman})</p>
-                                        <span className="text-[9px] font-bold bg-white/15 text-emerald-100 px-1.5 py-0.5 rounded-md">{upgradeLevel}/{MAX_LEVEL}</span>
-                                    </div>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => { setWdStatus({ type: '', text: '' }); setShowTierTable(false); setShowWdModal(true); }}
+                                className={`px-3 py-3 rounded-2xl flex items-center justify-center gap-2 transition-all shadow-lg active:scale-95 border font-extrabold text-[11px] ${
+                                    wdAllowance.unlocked
+                                        ? 'bg-white text-[#113f28] border-white hover:bg-green-50'
+                                        : 'bg-black/20 hover:bg-black/30 text-white/85 border-white/25'
+                                }`}
+                            >
+                                <i className={`fas ${wdAllowance.unlocked ? 'fa-hand-holding-dollar text-emerald-600' : 'fa-lock text-amber-200'} text-base`}></i>
+                                <div className="text-left leading-tight">
+                                    <span className="block uppercase tracking-wider text-[10px]">Tarik Dana</span>
+                                    <span className={`block text-[8px] font-bold ${wdAllowance.unlocked ? 'text-emerald-700' : 'text-amber-200'}`}>
+                                        {wdAllowance.unlocked ? (wdAllowance.isUnlimited ? 'Terbuka' : `Maks ${formatIDR(wdAllowance.maxWithdrawable)}`) : 'Terkunci'}
+                                    </span>
                                 </div>
-                            </div>
-                            <span className={`text-[9px] font-black uppercase px-2.5 py-1 rounded-full shrink-0 border ${wdAllowance.unlocked ? 'bg-emerald-400/20 text-emerald-200 border-emerald-300/40' : 'bg-amber-400/20 text-amber-200 border-amber-300/40'}`}>
-                                <i className={`fas ${wdAllowance.unlocked ? 'fa-lock-open' : 'fa-lock'} mr-1`}></i>
-                                {wdAllowance.unlocked ? 'WD Terbuka' : 'WD Terkunci'}
-                            </span>
-                        </div>
-                        <div className="mt-3 relative z-10">
-                            <div className="w-full h-1.5 bg-black/25 rounded-full overflow-hidden">
-                                <div className="h-full bg-gradient-to-r from-[#d4af37] to-[#f6d365] rounded-full transition-all duration-500" style={{ width: `${levelProgressPercent}%` }}></div>
-                            </div>
-                            <div className="flex justify-between items-center text-[9px] text-emerald-100/90 font-medium mt-1">
-                                <span>{nextTier ? `Target berikutnya: Level ${nextTier.toLevel} (${nextTier.roman})` : 'Peringkat tertinggi tercapai!'}</span>
-                                <span>{stats.level > 0 ? `Posisi Jaringan Lv ${stats.level}` : `${levelProgressPercent}%`}</span>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div className="bg-white rounded-full py-3 px-5 flex items-center mb-6 border border-slate-200 shadow-sm">
-                        <i className="fas fa-search text-slate-400 mr-3 text-lg"></i>
-                        <input type="text" placeholder="Search tools..." className="bg-transparent outline-none w-full text-sm text-slate-700 font-medium placeholder-slate-400" />
-                    </div>
-
-                    <div className="border-2 border-[#113f28] rounded-3xl p-5 mb-6 relative bg-white shadow-xl overflow-hidden">
-                        <div className="absolute right-[-20px] top-[-10px] opacity-5">
-                            <i className="fas fa-robot text-9xl text-[#113f28]"></i>
-                        </div>
-                        
-                        <div className="w-2/3 relative z-10">
-                            <h3 className="text-2xl font-black text-[#113f28] leading-tight mb-2">KreaNova AI<br/>Mobile Portal</h3>
-                            <p className="text-xs text-slate-600 font-medium mb-5 pr-2">Optimalkan jaringan Anda.</p>
-                        </div>
-                        
-                        <div className="bg-slate-100 p-3 rounded-xl text-center text-[10px] sm:text-xs text-slate-800 font-mono mb-4 truncate border border-slate-300 relative z-10 shadow-inner">
-                            {fullLink}
-                        </div>
-                        
-                        <div className="flex gap-3 relative z-10">
-                            <button onClick={handleCopy} className="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl text-xs font-bold shadow-md transition-all flex justify-center items-center">
-                                <i className={`fas ${copied ? 'fa-check' : 'fa-copy'} mr-2`}></i> {copied ? "Tersalin!" : "Salin Link"}
-                            </button>
-                            <button onClick={handleShare} className="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl text-xs font-bold shadow-md transition-all flex justify-center items-center">
-                                <i className="fas fa-share-nodes mr-2"></i> Bagikan
                             </button>
                         </div>
-                    </div>
-
-                    <div className="bg-[#297839] rounded-3xl p-6 mb-6 text-white shadow-2xl relative overflow-hidden flex justify-between items-center">
-                        <div>
-                            <p className="text-xs uppercase font-bold text-green-100 tracking-wider mb-2 relative z-10">Saldo Tersedia</p>
-                            <h3 className="text-4xl font-black relative z-10 text-white drop-shadow-md">{formatIDR(user?.walletAvailable)}</h3>
-                        </div>
-                        <button onClick={() => { setWdStatus({ type: '', text: '' }); setShowTierTable(false); setShowWdModal(true); }} className="relative z-10 bg-white/20 hover:bg-white/30 backdrop-blur-sm border border-white/40 px-4 py-3 rounded-2xl flex flex-col items-center justify-center transition-all shadow-lg active:scale-95">
-                            <i className={`fas ${wdAllowance.unlocked ? 'fa-hand-holding-dollar' : 'fa-lock text-amber-200'} text-2xl mb-1`}></i>
-                            <span className="text-[10px] font-bold uppercase tracking-wider mt-1">Tarik Dana</span>
-                            {!wdAllowance.unlocked && <span className="text-[7px] font-black uppercase bg-amber-400/25 text-amber-100 px-1.5 py-0.5 rounded mt-0.5">Terkunci</span>}
-                        </button>
                         <div className="absolute right-0 bottom-0 opacity-10 transform translate-x-1/4 translate-y-1/4">
                             <i className="fas fa-wallet text-9xl"></i>
                         </div>
@@ -1360,7 +1409,16 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                                  <div className="w-8 h-8 bg-white text-[#297839] rounded-full flex items-center justify-center shadow"><i className="fas fa-dollar-sign font-black text-sm"></i></div>
                                  <p className="text-[10px] font-semibold leading-tight text-green-50">Jumlah Bonus<br/>Sponsor ({bonusConfig.sponsorPercent}%)</p>
                              </div>
-                             <p className="font-black text-lg pl-1 drop-shadow-sm">{formatIDR(totalBonusSponsor)}</p>
+                             <p className="font-black text-lg pl-1 drop-shadow-sm">{formatIDR(activeBonusDisplay)}</p>
+                             <p className="text-[9px] text-green-100/90 font-semibold pl-1 mt-1 border-t border-white/15 pt-1 leading-tight">
+                                 {canTriggerUpgradeNow
+                                     ? `Siap Upgrade ${bonusConfig.upgradePercent}%`
+                                     : wdAllowance.unlocked
+                                         ? `Sisa ${bonusConfig.profitPercent}% · Siap WD`
+                                         : isLockedAfterWd && activeBonusDisplay === 0
+                                             ? 'Menunggu upgrade downline'
+                                             : `Akumulasi: ${formatIDR(totalBonusSponsor)}`}
+                             </p>
                         </div>
                         
                         <div className="bg-white p-4 rounded-3xl text-[#113f28] shadow-sm border border-slate-200 flex flex-col justify-center">
@@ -1416,6 +1474,49 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                         </div>
                     </div>
 
+                    {/* Riwayat Dana Upgrade (mencatat perpindahan dana upgrade 50% setiap kali tombol Upgrade ditekan) */}
+                    <div className="mt-6">
+                        <div className="flex items-center justify-between mb-3 px-1">
+                            <h3 className="font-extrabold text-[#113f28] text-lg tracking-tight">Riwayat Dana Upgrade</h3>
+                            <span className="text-[10px] font-bold text-amber-700 bg-amber-100 border border-amber-200 px-2.5 py-1 rounded-full">
+                                Total: {formatIDR(totalRecordedUpgradeHistory || upgradeContributionTotal)}
+                            </span>
+                        </div>
+                        {upgradeHistory.length === 0 ? (
+                            <div className="bg-white p-4 rounded-2xl border border-dashed border-slate-200 text-center">
+                                <i className="fas fa-arrow-up-from-bracket text-slate-300 text-xl mb-1.5"></i>
+                                <p className="text-[11px] font-semibold text-slate-400">Belum ada riwayat dana upgrade.</p>
+                            </div>
+                        ) : (
+                            <div className="space-y-2.5">
+                                {upgradeHistory.map((item, idx) => (
+                                    <div key={item.id || idx} className="bg-white p-3.5 rounded-2xl border border-amber-200/80 shadow-sm flex items-center justify-between gap-3">
+                                        <div className="flex items-center gap-3 min-w-0">
+                                            <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                                                <i className="fas fa-arrow-up text-sm"></i>
+                                            </div>
+                                            <div className="min-w-0">
+                                                <p className="font-black text-xs text-[#113f28] truncate">
+                                                    Upgrade Level {item.toLevel} ({item.roman || getLevelRoman(item.toLevel)}) · {item.upgradePercent || bonusConfig.upgradePercent}%
+                                                </p>
+                                                <p className="text-[10px] text-slate-500 font-semibold truncate">
+                                                    Ke upline: <span className="font-mono text-slate-700">{item.recipientCode || 'KREANOVA'}</span>
+                                                </p>
+                                                <p className="text-[9px] text-slate-400 mt-0.5">
+                                                    {item.upgradedAt ? new Date(item.upgradedAt).toLocaleString('id-ID') : ''}
+                                                </p>
+                                            </div>
+                                        </div>
+                                        <div className="text-right shrink-0">
+                                            <p className="font-black text-xs text-amber-700">-{formatIDR(item.feePaid)}</p>
+                                            <span className="inline-block text-[8px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 mt-1">TERCATAT</span>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+
                     {wdHistory.length > 0 && (
                         <div className="mt-6">
                             <h3 className="font-extrabold text-[#113f28] text-lg tracking-tight mb-3 px-1">Riwayat Penarikan</h3>
@@ -1432,6 +1533,46 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                                         </span>
                                     </div>
                                 ))}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Modal Konfirmasi Upgrade 50% */}
+                    {showUpgradeConfirm && nextTier && (
+                        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
+                            <div className="bg-slate-900 border border-amber-500/40 rounded-3xl p-6 w-full max-w-sm shadow-2xl relative text-white">
+                                <button type="button" onClick={() => !isUpgrading && setShowUpgradeConfirm(false)} className="absolute top-4 right-4 text-slate-400 hover:text-red-400 transition">
+                                    <i className="fas fa-times text-lg"></i>
+                                </button>
+                                <div className="w-12 h-12 rounded-2xl bg-amber-500/20 border border-amber-400/50 flex items-center justify-center text-amber-400 mb-3">
+                                    <i className="fas fa-arrow-circle-up text-2xl"></i>
+                                </div>
+                                <h3 className="text-lg font-black mb-1">Konfirmasi Upgrade {bonusConfig.upgradePercent}%</h3>
+                                <p className="text-xs text-slate-400 mb-4 leading-relaxed">
+                                    Dana upgrade akan dipindahkan ke <strong className="text-white">upline ke-2</strong> dan tercatat di <strong className="text-amber-300">Riwayat Dana Upgrade</strong>. Sisa dana {bonusConfig.profitPercent}% tetap di Bonus Sponsor dan langsung membuka fitur <strong className="text-emerald-400">Tarik Dana</strong>.
+                                </p>
+                                <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3.5 space-y-2 text-xs mb-5">
+                                    <div className="flex justify-between">
+                                        <span className="text-slate-400">Naik ke Level</span>
+                                        <span className="font-bold text-white">Level {nextTier.toLevel} ({nextTier.roman})</span>
+                                    </div>
+                                    <div className="flex justify-between">
+                                        <span className="text-slate-400">Dana Upgrade ({bonusConfig.upgradePercent}%)</span>
+                                        <span className="font-black text-amber-400">-{formatIDR(remainingUpgradeFee)}</span>
+                                    </div>
+                                    <div className="flex justify-between border-t border-slate-800 pt-2">
+                                        <span className="text-slate-400">Sisa Bonus (Siap WD)</span>
+                                        <span className="font-black text-emerald-400">{formatIDR(Math.max(0, walletAvailable - remainingUpgradeFee))}</span>
+                                    </div>
+                                </div>
+                                <div className="flex gap-2.5">
+                                    <button type="button" disabled={isUpgrading} onClick={() => setShowUpgradeConfirm(false)} className="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold py-3 rounded-xl text-xs transition">
+                                        Batal
+                                    </button>
+                                    <button type="button" disabled={isUpgrading} onClick={handleManualUpgrade} className="flex-1 bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 font-black py-3 rounded-xl text-xs shadow-lg transition flex items-center justify-center">
+                                        {isUpgrading ? <i className="fas fa-circle-notch fa-spin text-base"></i> : <><i className="fas fa-check mr-1.5"></i>Upgrade Sekarang</>}
+                                    </button>
+                                </div>
                             </div>
                         </div>
                     )}
@@ -1491,13 +1632,20 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                                                 <p className="font-bold text-white">
                                                     {upgradeLevel === 1
                                                         ? `Bonus Sponsor ${bonusConfig.sponsorPercent}% (${stats.activeSponsor}/${UPGRADE_REQUIRED_SPONSORS})`
-                                                        : `Target Bonus Level ${nextTier.roman}`
+                                                        : `Dana Upgrade Downline (Lv ${nextTier.roman})`
                                                     }
                                                 </p>
                                                 <p className="text-[10px] text-slate-400 mt-0.5">
                                                     {formatIDR(earnedForNextTier)} / {formatIDR(nextTier.targetSponsor)}
                                                     {upgradeLevel === 1 && ' · Bonus spillover masuk ke sponsor langsung'}
                                                 </p>
+                                            </div>
+                                        </div>
+                                        <div className="flex items-start gap-3">
+                                            <i className={`fas ${hasEnoughWalletForNext ? 'fa-check-circle text-emerald-400' : 'fa-circle-notch text-amber-400'} mt-0.5 text-sm`}></i>
+                                            <div>
+                                                <p className="font-bold text-white">Biaya Upgrade {bonusConfig.upgradePercent}%: {formatIDR(remainingUpgradeFee)}</p>
+                                                <p className="text-[10px] text-slate-400 mt-0.5">Saldo Anda: {formatIDR(walletAvailable)}</p>
                                             </div>
                                         </div>
                                         <div className="flex items-start gap-3">
