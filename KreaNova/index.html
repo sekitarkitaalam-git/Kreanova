@@ -388,6 +388,7 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                         billAmount: billAmount,
                         walletAvailable: 0,
                         leftDirects: 0,
+                        middleDirects: 0,
                         rightDirects: 0,
                         isQualified: false,
                         qualifiedPairs: 0, 
@@ -445,6 +446,7 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                                 <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Posisi Kaki</label>
                                 <select value={position} onChange={e => setPosition(e.target.value)} className="w-full bg-slate-950 border border-slate-800 text-white rounded-xl px-4 py-3 text-sm focus:border-blue-500 outline-none appearance-none">
                                     <option value="KIRI">Kiri (Left)</option>
+                                    <option value="TENGAH">Tengah (Middle)</option>
                                     <option value="KANAN">Kanan (Right)</option>
                                 </select>
                             </div>
@@ -485,6 +487,7 @@ Silakan cek Panel Admin untuk Aktivasi!`;
             const [copied, setCopied] = useState(false);
             const [stats, setStats] = useState({
                 left: 0,
+                middle: 0,
                 right: 0,
                 total: 0,
                 activeSponsor: 0,
@@ -515,12 +518,8 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                 
                 const fetchStats = async () => {
                     try {
-                        const { db, collection, query, where, getDocs } = window.KreaNovaBackend;
-                        const q = query(collection(db, "users"), where("sponsor", "==", user.referralCode));
-                        const snap = await getDocs(q);
-                        
-                        let left = 0, right = 0;
-                        let activeLeft = 0, activeRight = 0;
+                        let left = 0, middle = 0, right = 0;
+                        let activeLeft = 0, activeMiddle = 0, activeRight = 0;
                         let activeTotal = 0;
 
                         snap.forEach(doc => {
@@ -529,6 +528,10 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                             if (leg === 'KIRI') {
                                 left++;
                                 if (data.status === 'ACTIVE') { activeLeft++; activeTotal++; }
+                            }
+                            if (leg === 'TENGAH') {
+                                middle++;
+                                if (data.status === 'ACTIVE') { activeMiddle++; activeTotal++; }
                             }
                             if (leg === 'KANAN') {
                                 right++;
@@ -578,9 +581,9 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                         
                         if(isMounted) {
                             setStats({ 
-                                left, right, total: left + right,
+                                left, middle, right, total: left + middle + right,
                                 activeSponsor: activeTotal,
-                                activePairs: Math.floor(Math.min(activeLeft, activeRight) / 5),
+                                activePairs: Math.floor(Math.min(activeLeft, activeMiddle, activeRight) / 5),
                                 level: myLevel,
                                 bonusUpgradeReceived,
                                 upgradeContribution,
@@ -783,6 +786,7 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                              <p className="font-black text-sm pl-1 mb-1">{stats.total} Referral</p>
                              <div className="text-[9px] text-slate-600 pl-1 mt-0.5 font-semibold space-y-0.5 border-t border-slate-100 pt-1">
                                  <p>Jaringan Kiri : {stats.left}</p>
+                                 <p>Jaringan Tengah : {stats.middle}</p>
                                  <p>Jaringan Kanan : {stats.right}</p>
                              </div>
                         </div>
@@ -901,6 +905,7 @@ Silakan cek Panel Admin untuk Aktivasi!`;
             const [viewRootLevel, setViewRootLevel] = useState(user?.level || 0);
             const [history, setHistory] = useState([]);
             const [leftNode, setLeftNode] = useState(null);
+            const [middleNode, setMiddleNode] = useState(null);
             const [rightNode, setRightNode] = useState(null);
             const [loadingTree, setLoadingTree] = useState(false);
             
@@ -917,7 +922,7 @@ Silakan cek Panel Admin untuk Aktivasi!`;
             const fetchTree = useCallback(async () => {
                 if (!window.KreaNovaBackend || !viewRoot) return;
                 setLoadingTree(true);
-                setLeftNode(null); setRightNode(null);
+                setLeftNode(null); setMiddleNode(null); setRightNode(null);
                 try {
                     const { db, collection, query, where, getDocs } = window.KreaNovaBackend;
                     const resolvedLevel = (typeof viewRoot.level === 'number' && viewRoot.level >= 1)
@@ -927,13 +932,15 @@ Silakan cek Panel Admin untuk Aktivasi!`;
 
                     const q = query(collection(db, "users"), where("upline", "==", viewRoot.referralCode));
                     const snap = await getDocs(q);
-                    let lNode = null, rNode = null;
+                    let lNode = null, mNode = null, rNode = null;
                     snap.forEach(doc => {
                         const data = doc.data();
                         if (data.position === 'KIRI') lNode = data;
+                        if (data.position === 'TENGAH') mNode = data;
                         if (data.position === 'KANAN') rNode = data;
                     });
                     setLeftNode(lNode);
+                    setMiddleNode(mNode);
                     setRightNode(rNode);
                 } catch (e) { console.error("Error tree:", e); }
                 setLoadingTree(false);
@@ -980,10 +987,11 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                         sponsor: user.referralCode,
                         upline: viewRoot.referralCode,
                         position: modalPos,
+                        sponsorLeg: modalPos,
                         level: newLevel,
                         referralCode: refCode,
                         billAmount: billAmount,
-                        walletAvailable: 0, leftDirects: 0, rightDirects: 0,
+                        walletAvailable: 0, leftDirects: 0, middleDirects: 0, rightDirects: 0,
                         isQualified: false, bankName: "", bankAccount: "",
                         status: "PENDING",
                         createdAt: new Date().toISOString()
@@ -1004,39 +1012,63 @@ Silakan cek Panel Admin untuk Aktivasi!`;
             };
 
             const renderNode = (nodeData, position) => {
-                const posColor = position === 'KIRI' ? 'blue' : 'emerald';
+                // Pemetaan kelas statis Tailwind agar warna 3 kaki (KIRI, TENGAH, KANAN) selalu ter-render sempurna
+                const posStyles = {
+                    KIRI: {
+                        border: 'border-blue-500/50 group-hover:border-blue-400',
+                        avatar: 'bg-blue-600 border-blue-400',
+                        idText: 'text-blue-400',
+                        emptyBorder: 'hover:border-blue-500/50',
+                        emptyBtn: 'bg-blue-600/20 hover:bg-blue-600 text-blue-400 hover:text-white border-blue-500/50'
+                    },
+                    TENGAH: {
+                        border: 'border-purple-500/50 group-hover:border-purple-400',
+                        avatar: 'bg-purple-600 border-purple-400',
+                        idText: 'text-purple-400',
+                        emptyBorder: 'hover:border-purple-500/50',
+                        emptyBtn: 'bg-purple-600/20 hover:bg-purple-600 text-purple-400 hover:text-white border-purple-500/50'
+                    },
+                    KANAN: {
+                        border: 'border-emerald-500/50 group-hover:border-emerald-400',
+                        avatar: 'bg-emerald-600 border-emerald-400',
+                        idText: 'text-emerald-400',
+                        emptyBorder: 'hover:border-emerald-500/50',
+                        emptyBtn: 'bg-emerald-600/20 hover:bg-emerald-600 text-emerald-400 hover:text-white border-emerald-500/50'
+                    }
+                };
+                const style = posStyles[position] || posStyles.KIRI;
                 const isMaxLevelReached = viewRootLevel >= MAX_LEVEL;
                 
                 if (loadingTree) return (
-                    <div className="flex flex-col items-center w-[45%]"><div className="bg-slate-900/50 border border-slate-800 p-4 rounded-xl text-center w-full h-[100px] flex items-center justify-center"><i className="fas fa-spinner fa-spin text-slate-500"></i></div></div>
+                    <div className="flex flex-col items-center w-full"><div className="bg-slate-900/50 border border-slate-800 p-3 rounded-xl text-center w-full h-[100px] flex items-center justify-center"><i className="fas fa-spinner fa-spin text-slate-500"></i></div></div>
                 );
 
                 if (nodeData) {
                     const isPending = nodeData.status === 'PENDING';
                     return (
-                        <div className="flex flex-col items-center w-[45%] relative cursor-pointer group" onClick={() => handleDrillDown(nodeData)}>
-                            <div className="w-0.5 h-4 bg-slate-600 mb-0"></div>
-                            <div className={`bg-slate-950/80 border-2 ${isPending ? 'border-amber-500/50 group-hover:border-amber-400' : `border-${posColor}-500/50 group-hover:border-${posColor}-400`} p-3 rounded-xl text-center w-full shadow-lg relative transition-all group-hover:scale-105`}>
-                                {isPending && <span className="absolute -top-2 -right-2 bg-amber-500 text-white text-[8px] font-bold px-1.5 py-0.5 rounded-full z-10 border border-slate-900 shadow-sm">PENDING</span>}
-                                <div className={`w-8 h-8 mx-auto ${isPending ? 'bg-amber-600 border-amber-400' : `bg-${posColor}-600 border-${posColor}-400`} rounded-full flex items-center justify-center mb-2 shadow-inner border`}><i className="fas fa-user text-white text-xs"></i></div>
-                                <p className="text-[10px] text-white font-bold truncate max-w-full" title={nodeData.name}>{nodeData.name}</p>
-                                <p className={`text-[8px] ${isPending ? 'text-amber-400' : `text-${posColor}-400`} font-mono mt-0.5`}>ID: {nodeData.referralCode}</p>
-                                <div className="mt-2 pt-2 border-t border-slate-800 text-[8px] text-slate-400 group-hover:text-white transition-colors"><i className="fas fa-sitemap mr-1"></i> Lihat Tim</div>
+                        <div className="flex flex-col items-center w-full relative cursor-pointer group" onClick={() => handleDrillDown(nodeData)}>
+                            <div className="w-0.5 h-3 bg-slate-600 mb-0"></div>
+                            <div className={`bg-slate-950/80 border-2 ${isPending ? 'border-amber-500/50 group-hover:border-amber-400' : style.border} p-2 sm:p-2.5 rounded-xl text-center w-full shadow-lg relative transition-all group-hover:scale-105`}>
+                                {isPending && <span className="absolute -top-2 -right-1.5 bg-amber-500 text-white text-[7px] font-bold px-1 py-0.5 rounded-full z-10 border border-slate-900 shadow-sm">PENDING</span>}
+                                <div className={`w-7 h-7 sm:w-8 sm:h-8 mx-auto ${isPending ? 'bg-amber-600 border-amber-400' : style.avatar} rounded-full flex items-center justify-center mb-1.5 shadow-inner border`}><i className="fas fa-user text-white text-[10px] sm:text-xs"></i></div>
+                                <p className="text-[9px] sm:text-[10px] text-white font-bold truncate max-w-full" title={nodeData.name}>{nodeData.name}</p>
+                                <p className={`text-[7px] sm:text-[8px] ${isPending ? 'text-amber-400' : style.idText} font-mono mt-0.5 truncate`}>ID: {nodeData.referralCode}</p>
+                                <div className="mt-1.5 pt-1.5 border-t border-slate-800 text-[7px] sm:text-[8px] text-slate-400 group-hover:text-white transition-colors"><i className="fas fa-sitemap mr-1"></i> Lihat Tim</div>
                             </div>
-                            <div className="w-16 h-4 border-t border-l border-r border-slate-700 mt-0 opacity-50"></div>
+                            <div className="w-10 sm:w-12 h-3 border-t border-l border-r border-slate-700 mt-0 opacity-50"></div>
                         </div>
                     )
                 };
 
                 return (
-                    <div className="flex flex-col items-center w-[45%]">
-                        <div className="w-0.5 h-4 bg-slate-600 mb-0"></div>
-                        <div className={`bg-slate-950/80 border border-slate-700 border-dashed p-4 rounded-xl text-center w-full shadow-lg relative group transition-all hover:border-${posColor}-500/50`}>
-                            <p className="text-[10px] text-slate-500 uppercase font-bold mb-3">Tim {position}</p>
+                    <div className="flex flex-col items-center w-full">
+                        <div className="w-0.5 h-3 bg-slate-600 mb-0"></div>
+                        <div className={`bg-slate-950/80 border border-slate-700 border-dashed p-2 sm:p-3 rounded-xl text-center w-full shadow-lg relative group transition-all ${style.emptyBorder}`}>
+                            <p className="text-[9px] sm:text-[10px] text-slate-500 uppercase font-bold mb-2">Tim {position}</p>
                             {isMaxLevelReached ? (
-                                <button type="button" disabled className="w-full bg-slate-800/80 text-slate-500 border border-slate-700 text-[10px] font-bold py-2 rounded-lg cursor-not-allowed flex justify-center items-center"><i className="fas fa-lock mr-1"></i>Maks Lv {MAX_LEVEL}</button>
+                                <button type="button" disabled className="w-full bg-slate-800/80 text-slate-500 border border-slate-700 text-[8px] sm:text-[9px] font-bold py-1.5 sm:py-2 rounded-lg cursor-not-allowed flex justify-center items-center"><i className="fas fa-lock mr-1"></i>Maks Lv {MAX_LEVEL}</button>
                             ) : (
-                                <button onClick={() => { setModalPos(position); setShowModal(true); }} className={`w-full bg-${posColor}-600/20 hover:bg-${posColor}-600 text-${posColor}-400 hover:text-white border border-${posColor}-500/50 text-[10px] font-bold py-2 rounded-lg transition-all shadow-md flex justify-center items-center`}><i className="fas fa-user-plus mr-1"></i>Isi {position}</button>
+                                <button onClick={() => { setModalPos(position); setShowModal(true); }} className={`w-full ${style.emptyBtn} border text-[8px] sm:text-[9px] font-bold py-1.5 sm:py-2 rounded-lg transition-all shadow-md flex justify-center items-center whitespace-nowrap`}><i className="fas fa-user-plus mr-1"></i>Isi {position}</button>
                             )}
                         </div>
                     </div>
@@ -1046,7 +1078,7 @@ Silakan cek Panel Admin untuk Aktivasi!`;
             return (
                 <div className="animate-fade-in pb-10">
                     <h2 className="text-xl font-bold text-slate-800 mb-6"><i className="fas fa-sitemap text-[#113f28] mr-2"></i> Pohon Jaringan</h2>
-                    <div className="bg-slate-900 rounded-3xl p-6 border border-slate-800 shadow-xl mb-6 flex flex-col items-center relative overflow-hidden">
+                    <div className="bg-slate-900 rounded-3xl p-4 sm:p-6 border border-slate-800 shadow-xl mb-6 flex flex-col items-center relative overflow-hidden">
                         {history.length > 0 && (
                             <button onClick={handleGoUp} className="absolute top-4 left-4 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 p-2 rounded-lg text-xs font-bold transition flex items-center z-20 shadow-md"><i className="fas fa-arrow-up mr-2"></i> Naik</button>
                         )}
@@ -1055,9 +1087,15 @@ Silakan cek Panel Admin untuk Aktivasi!`;
                             <p className="font-bold text-white text-base">{viewRoot?.name}</p>
                             <p className="text-[10px] text-yellow-400 font-mono bg-yellow-500/10 px-2 rounded border border-yellow-500/30 mt-1 inline-block">ID: {viewRoot?.referralCode}{viewRootLevel > 0 ? ` · LV ${viewRootLevel}` : ''}</p>
                         </div>
-                        <div className="w-full max-w-[200px] h-6 border-t-2 border-l-2 border-r-2 border-slate-600 rounded-t-xl mt-2 z-0"></div>
-                        <div className="flex justify-between w-full max-w-[280px] z-10 -mt-1">
+                        <div className="w-full max-w-[360px] flex flex-col items-center mt-2 z-0">
+                            <div className="w-0.5 h-3 bg-slate-600"></div>
+                            <div className="w-[68%] h-4 border-t-2 border-l-2 border-r-2 border-slate-600 rounded-t-xl relative">
+                                <div className="w-0.5 h-4 bg-slate-600 mx-auto"></div>
+                            </div>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2 w-full max-w-[360px] z-10 -mt-1">
                             {renderNode(leftNode, 'KIRI')}
+                            {renderNode(middleNode, 'TENGAH')}
                             {renderNode(rightNode, 'KANAN')}
                         </div>
                     </div>
