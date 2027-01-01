@@ -92,7 +92,7 @@
         const REQUIRED_DIRECT_LEGS = ['KIRI', 'TENGAH', 'KANAN'];
         const UPGRADE_REQUIRED_SPONSORS = 3; // Minimal 3 referral langsung aktif (Lv 1 -> Lv 2)
         const UPGRADE_UPLINE_STEPS = 2; // Naik ke upline kedua di atasnya (2 tingkat di atasnya)
-        const MIN_WITHDRAW_AMOUNT = 80000;
+        const MIN_WITHDRAW_AMOUNT = 90000;
         const TIER_ROMANS = ['II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
 
         const normalizeBonusPercent = (val, fallback, min = 1, max = 99) => {
@@ -242,6 +242,66 @@
             return null;
         };
 
+        // Helper mencari dokumen user berdasarkan kode referral
+        const findUserByRefCode = async (refCode) => {
+            if (!refCode || !window.KreaNovaBackend) return null;
+            const rawCode = String(refCode).trim();
+            if (!rawCode) return null;
+            const upperCode = rawCode.toUpperCase();
+            const { db, collection, query, where, getDocs } = window.KreaNovaBackend;
+
+            const qUpper = query(collection(db, "users"), where("referralCode", "==", upperCode));
+            const snapUpper = await getDocs(qUpper);
+            if (!snapUpper.empty) {
+                const docSnap = snapUpper.docs[0];
+                return { id: docSnap.id, data: docSnap.data() };
+            }
+
+            if (rawCode !== upperCode) {
+                const qRaw = query(collection(db, "users"), where("referralCode", "==", rawCode));
+                const snapRaw = await getDocs(qRaw);
+                if (!snapRaw.empty) {
+                    const docSnap = snapRaw.docs[0];
+                    return { id: docSnap.id, data: docSnap.data() };
+                }
+            }
+            return null;
+        };
+
+        // Helper menentukan penerima dana upgrade:
+        // - Level 1 -> 2: masuk ke saldo upline langsung, atau sponsor langsung jika upline tidak ada/belum aktif.
+        // - Level 2+: ke upline ke-2 di atasnya, dengan cadangan ke upline langsung / sponsor jika upline ke-2 tidak ada.
+        const findUpgradeRecipient = async (memberDocId, memberData, fromLevel) => {
+            const directUpline = await findUserByRefCode(memberData?.upline);
+            const validUpline = (directUpline && directUpline.id !== memberDocId)
+                ? { ...directUpline, recipientType: 'upline' }
+                : null;
+
+            const directSponsor = await findUserByRefCode(memberData?.sponsor);
+            const validSponsor = (directSponsor && directSponsor.id !== memberDocId && (!validUpline || directSponsor.id !== validUpline.id))
+                ? { ...directSponsor, recipientType: 'sponsor' }
+                : null;
+
+            const pickDirect = () => {
+                if (validUpline && validUpline.data?.status === 'ACTIVE') return validUpline;
+                if (validSponsor && validSponsor.data?.status === 'ACTIVE') return validSponsor;
+                if (validUpline) return validUpline;
+                if (validSponsor) return validSponsor;
+                return null;
+            };
+
+            if (Number(fromLevel) === 1) {
+                return pickDirect();
+            }
+
+            const secondUpline = await findUplineAtSteps(memberData?.upline, UPGRADE_UPLINE_STEPS);
+            if (secondUpline && secondUpline.id !== memberDocId) {
+                return { ...secondUpline, recipientType: 'upline_2' };
+            }
+
+            return pickDirect();
+        };
+
         // Helper memeriksa kelayakan upgrade ke level berikutnya (full 3 kaki aktif termasuk spillover & target bonus level)
         const checkUpgradeEligibility = async (memberData, bonusConfig = DEFAULT_BONUS_CONFIG) => {
             const cfg = getActiveBonusConfig(bonusConfig);
@@ -300,8 +360,7 @@
 
             const targetTier = eligibility.nextTier;
             const { db, doc, runTransaction } = window.KreaNovaBackend;
-            const targetUpline = await findUplineAtSteps(memberData.upline, UPGRADE_UPLINE_STEPS);
-            const validTarget = (targetUpline && targetUpline.id !== memberDocId) ? targetUpline : null;
+            const validTarget = await findUpgradeRecipient(memberDocId, memberData, targetTier.fromLevel);
 
             return await runTransaction(db, async (transaction) => {
                 const memberRef = doc(db, "users", memberDocId);
@@ -337,6 +396,12 @@
                 const recipientCode = (targetSnap && targetSnap.exists() && targetSnap.data().referralCode)
                     ? targetSnap.data().referralCode
                     : 'KREANOVA';
+                const recipientName = (targetSnap && targetSnap.exists() && targetSnap.data().name)
+                    ? targetSnap.data().name
+                    : '';
+                const recipientType = (targetSnap && targetSnap.exists() && validTarget?.recipientType)
+                    ? validTarget.recipientType
+                    : 'sistem';
 
                 const prevHistory = Array.isArray(freshMember.upgradeHistory) ? freshMember.upgradeHistory : [];
                 const nextHistory = [
@@ -349,6 +414,8 @@
                         upgradePercent: cfg.upgradePercent,
                         sponsorPercent: cfg.sponsorPercent,
                         recipientCode,
+                        recipientName,
+                        recipientType,
                         upgradedAt: new Date().toISOString()
                     }
                 ];
@@ -360,6 +427,7 @@
                     upgradedAt: new Date().toISOString(),
                     upgradeContributionTotal: alreadyContributed + feeToPay,
                     upgradeRecipientCode: recipientCode,
+                    upgradeRecipientName: recipientName,
                     upgradeHistory: nextHistory
                 });
 
@@ -380,6 +448,8 @@
                     roman: targetTier.roman,
                     feeToPay,
                     recipientCode,
+                    recipientName,
+                    recipientType,
                     memberName: freshMember.name,
                     memberCode: freshMember.referralCode
                 };
@@ -394,6 +464,7 @@
 
             const sponsorCode = memberData.sponsor ? memberData.sponsor.trim().toUpperCase() : '';
             const uplineCode = memberData.upline ? memberData.upline.trim().toUpperCase() : '';
+            let sponsorBonusPaid = 0;
 
             // Bonus sponsor selalu masuk ke `sponsor` (sponsor langsung), bukan `upline` jika member ditempatkan lewat spillover
             if (sponsorCode && sponsorCode !== 'KREANOVA') {
@@ -423,11 +494,16 @@
                     if (spLevel > 0) spUpdate.level = spLevel;
 
                     await updateDoc(doc(db, "users", spDoc.id), spUpdate);
+                    sponsorBonusPaid += cfg.sponsorBonusAmount;
                 }
             }
 
             if (memberDocId) {
-                await updateDoc(doc(db, "users", memberDocId), { bonusDistributed: true });
+                await updateDoc(doc(db, "users", memberDocId), {
+                    bonusDistributed: true,
+                    sponsorBonusPaid: sponsorBonusPaid,
+                    sponsorPercentApplied: sponsorBonusPaid > 0 ? cfg.sponsorPercent : 0
+                });
             }
 
             // Upgrade 50% tidak lagi dipotong otomatis saat aktivasi; member menekan sendiri tombol Upgrade di Portal Member sebelum WD terbuka.
@@ -910,23 +986,43 @@
                     }
 
                     await updateDoc(doc(db, "users", editData.id), {
-                        name: editData.name,
-                        phone: editData.phone,
-                        email: editData.email,
+                        name: editData.name.trim(),
+                        phone: editData.phone.trim(),
                         sponsor: newSponsor,
                         upline: newUpline,
                         position: editData.position,
                         level: resolvedLevel,
-                        bankName: editData.bankName,
-                        bankAccount: editData.bankAccount
+                        bankName: (editData.bankName || '').trim(),
+                        bankAccount: (editData.bankAccount || '').trim()
                     });
-                    showToast(`Data ${editData.name} berhasil diperbarui!`, 'success');
+
+                    showToast(`Data member ${editData.name} berhasil diperbarui!`, 'success');
                     setShowEditModal(false);
+                    setEditData(null);
                 } catch (err) {
                     showToast("Gagal menyimpan perubahan: " + err.message, 'error');
                 } finally {
                     setIsSavingEdit(false);
                 }
+            };
+
+            // Pemetaan kode referral -> nama member agar kolom Upline menampilkan nama aslinya tanpa mengubah data kode di Firestore
+            const userNameByRefCode = React.useMemo(() => {
+                const map = {};
+                users.forEach((member) => {
+                    if (member.referralCode && member.name) {
+                        const key = String(member.referralCode).trim().toUpperCase();
+                        if (key) map[key] = member.name;
+                    }
+                });
+                return map;
+            }, [users]);
+
+            const getUplineDisplayName = (uplineCode) => {
+                if (!uplineCode) return '-';
+                const cleanCode = String(uplineCode).trim().toUpperCase();
+                if (!cleanCode || cleanCode === '-') return '-';
+                return userNameByRefCode[cleanCode] || cleanCode;
             };
 
             const filteredUsers = users.filter(u => 
@@ -982,32 +1078,45 @@
                                                 </td>
                                                 <td className="p-3 md:p-4">
                                                     <p className="font-bold text-slate-300 font-mono text-[10px]">Sponsor: <span className="text-blue-400">{u.sponsor || 'KREANOVA'}</span></p>
-                                                    <p className="font-bold text-slate-300 font-mono text-[10px] mt-0.5">Upline: <span className="text-emerald-400">{u.upline || '-'}</span></p>
+                                                    <p className="font-bold text-slate-300 text-[10px] mt-0.5" title={u.upline ? `ID Upline: ${u.upline}` : ''}>Upline: <span className="text-emerald-400 font-semibold">{getUplineDisplayName(u.upline)}</span></p>
                                                     <span className={`text-[9px] font-bold px-2 py-0.5 rounded mt-1 inline-block ${u.position === 'KIRI' ? 'bg-blue-500/20 text-blue-400 border border-blue-500/30' : u.position === 'TENGAH' ? 'bg-purple-500/20 text-purple-400 border border-purple-500/30' : 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'}`}>{u.position || 'KIRI'}</span>
                                                 </td>
-                                                <td className="p-3 md:p-4 font-mono font-bold text-white">
-                                                    <p className="text-slate-300 text-[10px]">Tgh: {formatIDR(u.billAmount)}</p>
-                                                    <p className="text-emerald-400 mt-1">Sld: {formatIDR(u.walletAvailable || 0)}</p>
+                                                <td className="p-3 md:p-4 font-mono whitespace-nowrap">
+                                                    <p className="text-[10px] text-slate-400">Tagihan: <span className="text-white font-bold">{formatIDR(u.billAmount || REGISTRATION_FEE)}</span></p>
+                                                    <p className="text-[10px] text-emerald-400 font-bold mt-0.5">Saldo: {formatIDR(u.walletAvailable || 0)}</p>
                                                 </td>
                                                 <td className="p-3 md:p-4">
-                                                    {u.status === 'PENDING' && <span className="bg-amber-500/20 text-amber-400 border border-amber-500/30 px-2.5 py-1 rounded-full text-[9px] md:text-[10px] font-bold whitespace-nowrap">MENUNGGU</span>}
-                                                    {u.status === 'ACTIVE' && <span className="bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-2.5 py-1 rounded-full text-[9px] md:text-[10px] font-bold">AKTIF</span>}
-                                                    {u.status === 'BLOCKED' && <span className="bg-red-500/20 text-red-400 border border-red-500/30 px-2.5 py-1 rounded-full text-[9px] md:text-[10px] font-bold">DIBLOKIR</span>}
+                                                    {u.status === 'ACTIVE' ? (
+                                                        <span className="bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-2.5 py-1 rounded-full text-[9px] font-bold">ACTIVE</span>
+                                                    ) : u.status === 'BLOCKED' ? (
+                                                        <span className="bg-red-500/20 text-red-400 border border-red-500/30 px-2.5 py-1 rounded-full text-[9px] font-bold">BLOCKED</span>
+                                                    ) : (
+                                                        <span className="bg-amber-500/20 text-amber-400 border border-amber-500/30 px-2.5 py-1 rounded-full text-[9px] font-bold animate-pulse">PENDING</span>
+                                                    )}
                                                 </td>
                                                 <td className="p-3 md:p-4">
-                                                    <div className="flex items-center justify-center gap-1.5 md:gap-2">
-                                                        <button onClick={() => handleOpenEdit(u)} title="Edit Data Member" className="bg-blue-600/30 hover:bg-blue-600 text-blue-300 hover:text-white border border-blue-500/40 px-2.5 py-1.5 rounded-lg font-bold text-[10px] transition flex items-center whitespace-nowrap"><i className="fas fa-edit mr-1 hidden md:inline"></i> Edit</button>
-                                                        
+                                                    <div className="flex items-center justify-center gap-1.5 flex-wrap">
                                                         {u.status === 'PENDING' && (
-                                                            <button onClick={() => handleActivate(u)} className="bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1.5 rounded-lg font-bold text-[10px] shadow transition flex items-center whitespace-nowrap"><i className="fas fa-check mr-1 hidden md:inline"></i> Aktifkan</button>
+                                                            <button onClick={() => handleActivate(u)} className="bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1.5 rounded-lg font-bold text-[10px] shadow transition">
+                                                                <i className="fas fa-check mr-1"></i>Aktivasi
+                                                            </button>
                                                         )}
+                                                        <button onClick={() => handleOpenEdit(u)} title="Edit Data Member" className="bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white border border-blue-500/30 px-2.5 py-1.5 rounded-lg font-bold text-[10px] transition">
+                                                            <i className="fas fa-pen"></i>
+                                                        </button>
                                                         {u.status === 'ACTIVE' && (
-                                                            <button onClick={() => handleBlock(u)} className="bg-amber-600/30 hover:bg-amber-600 text-amber-300 hover:text-white border border-amber-500/40 px-2.5 py-1.5 rounded-lg font-bold text-[10px] transition flex items-center whitespace-nowrap"><i className="fas fa-ban mr-1 hidden md:inline"></i> Blokir</button>
+                                                            <button onClick={() => handleBlock(u)} title="Blokir Member" className="bg-amber-600/20 hover:bg-amber-600 text-amber-300 hover:text-white border border-amber-500/30 px-2.5 py-1.5 rounded-lg font-bold text-[10px] transition">
+                                                                <i className="fas fa-ban"></i>
+                                                            </button>
                                                         )}
                                                         {u.status === 'BLOCKED' && (
-                                                            <button onClick={() => handleRestore(u)} className="bg-blue-600 hover:bg-blue-500 text-white px-2.5 py-1.5 rounded-lg font-bold text-[10px] transition flex items-center whitespace-nowrap"><i className="fas fa-undo mr-1 hidden md:inline"></i> Pulihkan</button>
+                                                            <button onClick={() => handleRestore(u)} title="Pulihkan Member" className="bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/30 px-2.5 py-1.5 rounded-lg font-bold text-[10px] transition">
+                                                                <i className="fas fa-undo"></i>
+                                                            </button>
                                                         )}
-                                                        <button onClick={() => handleDelete(u)} title="Hapus Permanen" className="bg-red-600/30 hover:bg-red-600 text-red-300 hover:text-white border border-red-500/40 px-2.5 py-1.5 rounded-lg font-bold text-[10px] transition"><i className="fas fa-trash"></i></button>
+                                                        <button onClick={() => handleDelete(u)} title="Hapus Permanen" className="bg-red-600/20 hover:bg-red-600 text-red-300 hover:text-white border border-red-500/30 px-2.5 py-1.5 rounded-lg font-bold text-[10px] transition">
+                                                            <i className="fas fa-trash"></i>
+                                                        </button>
                                                     </div>
                                                 </td>
                                             </tr>
@@ -1018,59 +1127,54 @@
                         </div>
                     </div>
 
-                    {/* MODAL FITUR EDIT DATA MEMBER */}
                     {showEditModal && editData && (
-                        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
-                            <div className="bg-slate-900 border border-slate-700 rounded-3xl p-5 md:p-6 w-full max-w-lg shadow-2xl relative max-h-[90vh] overflow-y-auto custom-scrollbar">
-                                <button type="button" onClick={() => setShowEditModal(false)} className="absolute top-4 right-4 text-slate-400 hover:text-red-400 transition"><i className="fas fa-times text-xl"></i></button>
-                                
-                                <h3 className="text-lg md:text-xl font-bold text-white mb-1"><i className="fas fa-user-edit text-blue-500 mr-2"></i>Edit Data Member</h3>
-                                <p className="text-[11px] md:text-xs text-slate-400 mb-5">Perbarui informasi identitas, bank, atau penempatan jaringan member.</p>
-                                
-                                <form onSubmit={handleSaveEdit} className="space-y-4">
-                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                        <div>
-                                            <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Nama Lengkap</label>
-                                            <input type="text" required value={editData.name} onChange={e => setEditData({...editData, name: e.target.value})} className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-3 py-2.5 text-xs focus:border-blue-500 outline-none" />
-                                        </div>
-                                        <div>
-                                            <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">No WhatsApp</label>
-                                            <input type="tel" required value={editData.phone} onChange={e => setEditData({...editData, phone: e.target.value})} className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-3 py-2.5 text-xs focus:border-blue-500 outline-none" />
-                                        </div>
-                                        <div className="md:col-span-2">
-                                            <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Email Aktif</label>
-                                            <input type="email" required value={editData.email} onChange={e => setEditData({...editData, email: e.target.value})} className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-3 py-2.5 text-xs focus:border-blue-500 outline-none" />
-                                        </div>
-                                        <div>
-                                            <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">ID Sponsor</label>
-                                            <input type="text" required value={editData.sponsor} onChange={e => setEditData({...editData, sponsor: e.target.value})} className="w-full bg-slate-950 border border-slate-700 text-yellow-500 font-mono rounded-xl px-3 py-2.5 text-xs focus:border-blue-500 outline-none" />
-                                        </div>
-                                        <div>
-                                            <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">ID Upline</label>
-                                            <input type="text" required value={editData.upline} onChange={e => setEditData({...editData, upline: e.target.value})} className="w-full bg-slate-950 border border-slate-700 text-emerald-400 font-mono rounded-xl px-3 py-2.5 text-xs focus:border-blue-500 outline-none" />
-                                        </div>
-                                        <div className="md:col-span-2">
-                                            <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Posisi Kaki</label>
-                                            <select value={editData.position} onChange={e => setEditData({...editData, position: e.target.value})} className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-3 py-2.5 text-xs focus:border-blue-500 outline-none">
-                                                <option value="KIRI">Tim Kiri (Left)</option>
-                                                <option value="TENGAH">Tim Tengah (Middle)</option>
-                                                <option value="KANAN">Tim Kanan (Right)</option>
-                                            </select>
-                                        </div>
-                                        <div>
-                                            <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Nama Bank / E-Wallet</label>
-                                            <input type="text" value={editData.bankName} onChange={e => setEditData({...editData, bankName: e.target.value})} className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-3 py-2.5 text-xs focus:border-blue-500 outline-none" placeholder="Contoh: BCA / DANA" />
-                                        </div>
-                                        <div>
-                                            <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">No Rekening</label>
-                                            <input type="text" value={editData.bankAccount} onChange={e => setEditData({...editData, bankAccount: e.target.value})} className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-3 py-2.5 text-xs focus:border-blue-500 outline-none" placeholder="Nomor Rekening..." />
-                                        </div>
+                        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-fade-in">
+                            <div className="glass-panel rounded-3xl p-6 w-full max-w-lg border border-slate-700 shadow-2xl relative max-h-[90dvh] overflow-y-auto custom-scrollbar">
+                                <button type="button" onClick={() => { setShowEditModal(false); setEditData(null); }} className="absolute top-4 right-4 text-slate-400 hover:text-red-400 transition">
+                                    <i className="fas fa-times text-xl"></i>
+                                </button>
+                                <h3 className="text-lg font-bold text-white mb-1"><i className="fas fa-user-edit text-blue-400 mr-2"></i>Edit Data Member</h3>
+                                <p className="text-[11px] text-slate-400 mb-4">{editData.email}</p>
+                                <form onSubmit={handleSaveEdit} className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                                    <div>
+                                        <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Nama Lengkap</label>
+                                        <input type="text" required value={editData.name} onChange={e => setEditData({...editData, name: e.target.value})} className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-3 py-2.5 text-xs focus:border-blue-500 outline-none" />
                                     </div>
-                                    
-                                    <div className="flex gap-3 pt-4">
-                                        <button type="button" onClick={() => setShowEditModal(false)} className="flex-1 bg-slate-800 hover:bg-slate-700 text-white font-bold py-3.5 rounded-xl border border-slate-700 transition text-xs shadow-md">Batalkan</button>
-                                        <button type="submit" disabled={isSavingEdit} className="flex-1 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold py-3.5 rounded-xl shadow-lg transition text-xs flex justify-center items-center">
-                                            {isSavingEdit ? <i className="fas fa-circle-notch fa-spin"></i> : <><i className="fas fa-save mr-2"></i> Simpan Perubahan</>}
+                                    <div>
+                                        <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">No WhatsApp</label>
+                                        <input type="tel" required value={editData.phone} onChange={e => setEditData({...editData, phone: e.target.value})} className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-3 py-2.5 text-xs focus:border-blue-500 outline-none" />
+                                    </div>
+                                    <div>
+                                        <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">ID Sponsor</label>
+                                        <input type="text" required value={editData.sponsor} onChange={e => setEditData({...editData, sponsor: e.target.value})} className="w-full bg-slate-950 border border-slate-700 text-blue-400 font-mono rounded-xl px-3 py-2.5 text-xs focus:border-blue-500 outline-none" />
+                                    </div>
+                                    <div>
+                                        <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">ID Upline</label>
+                                        <input type="text" required value={editData.upline} onChange={e => setEditData({...editData, upline: e.target.value})} className="w-full bg-slate-950 border border-slate-700 text-emerald-400 font-mono rounded-xl px-3 py-2.5 text-xs focus:border-blue-500 outline-none" />
+                                        {editData.upline && userNameByRefCode[editData.upline.trim().toUpperCase()] && (
+                                            <p className="text-[10px] text-emerald-400 mt-1">Nama: {userNameByRefCode[editData.upline.trim().toUpperCase()]}</p>
+                                        )}
+                                    </div>
+                                    <div>
+                                        <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Posisi Kaki</label>
+                                        <select value={editData.position} onChange={e => setEditData({...editData, position: e.target.value})} className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-3 py-2.5 text-xs focus:border-blue-500 outline-none">
+                                            <option value="KIRI">Tim Kiri (Left)</option>
+                                            <option value="TENGAH">Tim Tengah (Middle)</option>
+                                            <option value="KANAN">Tim Kanan (Right)</option>
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Nama Bank / E-Wallet</label>
+                                        <input type="text" value={editData.bankName} onChange={e => setEditData({...editData, bankName: e.target.value})} className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-3 py-2.5 text-xs focus:border-blue-500 outline-none" />
+                                    </div>
+                                    <div className="sm:col-span-2">
+                                        <label className="text-[10px] text-slate-400 font-bold uppercase block mb-1">Nomor Rekening</label>
+                                        <input type="text" value={editData.bankAccount} onChange={e => setEditData({...editData, bankAccount: e.target.value})} className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-3 py-2.5 text-xs focus:border-blue-500 outline-none" />
+                                    </div>
+                                    <div className="sm:col-span-2 flex gap-3 pt-2">
+                                        <button type="button" onClick={() => { setShowEditModal(false); setEditData(null); }} className="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold py-3 rounded-xl text-xs transition">Batal</button>
+                                        <button type="submit" disabled={isSavingEdit} className="flex-1 bg-blue-600 hover:bg-blue-500 text-white font-bold py-3 rounded-xl text-xs shadow-lg transition">
+                                            {isSavingEdit ? <i className="fas fa-circle-notch fa-spin"></i> : 'Simpan Perubahan'}
                                         </button>
                                     </div>
                                 </form>
@@ -1088,145 +1192,121 @@
                 { id: 5, name: 'Qur\'an Overlay', url: '' }, { id: 6, name: 'Animal Creature', url: '' },
                 { id: 7, name: 'Animal Human Activity', url: '' }
             ]);
-            
             const [bannerText, setBannerText] = useState('');
-            const [qrisImage, setQrisImage] = useState(''); // State baru untuk QRIS (menggantikan Tripay)
+            const [qrisImage, setQrisImage] = useState('');
             const [saving, setSaving] = useState(false);
 
             useEffect(() => {
-                const fetchGlobalLinks = async () => {
+                const loadLinks = async () => {
                     if (!window.KreaNovaBackend) return;
                     try {
                         const { db, doc, getDoc } = window.KreaNovaBackend;
-                        const docSnap = await getDoc(doc(db, "settings", "global_links"));
-                        if (docSnap.exists()) {
-                            const data = docSnap.data();
-                            if (data.mainMenus) setMenus(data.mainMenus);
+                        const snap = await getDoc(doc(db, "settings", "global_links"));
+                        if (snap.exists()) {
+                            const data = snap.data();
+                            if (Array.isArray(data.mainMenus) && data.mainMenus.length > 0) setMenus(data.mainMenus);
                             if (data.bannerText !== undefined) setBannerText(data.bannerText);
-                            if (data.qrisImage !== undefined) setQrisImage(data.qrisImage); // Menarik data QRIS
+                            if (data.qrisImage !== undefined) setQrisImage(data.qrisImage);
                         }
-                    } catch (e) { console.error("Error fetching global links:", e); }
+                    } catch (err) {
+                        console.error("Gagal memuat tautan:", err);
+                    }
                 };
-                fetchGlobalLinks();
+                loadLinks();
             }, []);
 
-            // FUNGSI KOMPRESI & CONVERT GAMBAR KE BASE64
-            const handleImageUpload = (e) => {
-                const file = e.target.files[0];
-                if (!file) return;
+            const handleMenuChange = (idx, field, value) => {
+                setMenus(prev => prev.map((item, i) => (i === idx ? { ...item, [field]: value } : item)));
+            };
 
+            const handleAddSlot = () => {
+                setMenus(prev => [...prev, { id: Date.now(), name: `Modul Baru ${prev.length + 1}`, url: '' }]);
+            };
+
+            const handleRemoveSlot = (idx) => {
+                setMenus(prev => prev.filter((_, i) => i !== idx));
+            };
+
+            const handleQrisUpload = (e) => {
+                const file = e.target.files && e.target.files[0];
+                e.target.value = '';
+                if (!file || !file.type.startsWith('image/')) {
+                    showToast("Harap pilih file gambar QRIS yang valid.", "error");
+                    return;
+                }
                 const reader = new FileReader();
-                reader.onload = (event) => {
+                reader.onload = (ev) => {
                     const img = new Image();
                     img.onload = () => {
+                        const maxDim = 600;
+                        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
                         const canvas = document.createElement('canvas');
-                        const MAX_WIDTH = 500; // Dikompres maksimal lebar 500px agar super ringan untuk database
-                        let width = img.width;
-                        let height = img.height;
-
-                        if (width > MAX_WIDTH) {
-                            height = height * (MAX_WIDTH / width);
-                            width = MAX_WIDTH;
-                        }
-
-                        canvas.width = width;
-                        canvas.height = height;
+                        canvas.width = Math.round(img.width * scale);
+                        canvas.height = Math.round(img.height * scale);
                         const ctx = canvas.getContext('2d');
-                        
-                        // Isi background putih transparan (untuk PNG berlubang)
-                        ctx.fillStyle = "#ffffff";
+                        ctx.fillStyle = '#ffffff';
                         ctx.fillRect(0, 0, canvas.width, canvas.height);
-                        ctx.drawImage(img, 0, 0, width, height);
-                        
-                        // Konversi ke format JPEG dengan kualitas 80%
-                        const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
-                        setQrisImage(dataUrl);
-                        showToast("Gambar QRIS berhasil dimuat! Jangan lupa klik Simpan Draf.", "success");
+                        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                        setQrisImage(canvas.toDataURL('image/jpeg', 0.85));
                     };
-                    img.src = event.target.result;
+                    img.src = ev.target.result;
                 };
                 reader.readAsDataURL(file);
             };
 
-            const handleMenuChange = (index, field, value) => { 
-                const updated = [...menus]; 
-                updated[index][field] = value; 
-                setMenus(updated); 
-            };
-
-            const handleAddSlot = () => {
-                setMenus([...menus, { id: Date.now(), name: `Modul AI ${menus.length + 1}`, url: '' }]);
-                showToast("Slot Modul AI Baru Berhasil Ditambahkan!", "success");
-            };
-
-            const handleRemoveSlot = (index) => {
-                if (menus.length <= 1) {
-                    showToast("Minimal harus tersisa 1 modul AI!", "warning");
+            const handleSave = async (e, isDeploy = false) => {
+                if (e) e.preventDefault();
+                if (!window.KreaNovaBackend) {
+                    showToast(window.KreaNovaBackendError || "Koneksi Firebase belum siap.", "warning");
                     return;
                 }
-                const updated = menus.filter((_, i) => i !== index);
-                setMenus(updated);
-                showToast("Slot Modul AI Berhasil Dihapus!", "warning");
-            };
-
-            const handleSave = async (e, isDeploy = false) => {
-                if (e) e.preventDefault(); 
                 setSaving(true);
                 try {
                     const { db, doc, setDoc } = window.KreaNovaBackend;
                     await setDoc(doc(db, "settings", "global_links"), {
-                        mainMenus: menus, 
-                        bannerText: bannerText,
-                        qrisImage: qrisImage, // Menyimpan gambar QRIS
+                        mainMenus: menus,
+                        bannerText,
+                        qrisImage,
                         updatedAt: new Date().toISOString()
-                    });
-                    if (isDeploy) {
-                        showToast("Berhasil Di-Deploy Langsung ke Seluruh Member Area!", "success");
-                    } else {
-                        showToast("Pengaturan Berhasil Disimpan!", "success");
-                    }
-                } catch (err) { showToast("Gagal menyimpan: " + err.message, "error"); } 
-                finally { setSaving(false); }
+                    }, { merge: true });
+                    showToast(isDeploy ? "Berhasil! Perubahan langsung tayang ke seluruh Member." : "Draf pengaturan tautan & pengumuman disimpan.", "success");
+                } catch (err) {
+                    showToast("Gagal menyimpan pengaturan: " + err.message, "error");
+                } finally {
+                    setSaving(false);
+                }
             };
 
             return (
                 <div className="animate-fade-in space-y-6 pb-12">
                     <div>
                         <h2 className="text-xl md:text-2xl font-bold text-white tracking-wide"><i className="fas fa-link text-blue-500 mr-2"></i> Manajemen Tautan & Konten</h2>
-                        <p className="text-slate-400 text-xs mt-1">Atur link modul AI Studio, teks pengumuman banner, dan Barcode QRIS Pembayaran.</p>
+                        <p className="text-slate-400 text-xs mt-1">Atur pengumuman tombol tengah, barcode QRIS pembayaran, dan tautan modul AI Studio.</p>
                     </div>
+
                     <form onSubmit={(e) => handleSave(e, false)} className="space-y-6">
                         <div className="glass-panel p-4 md:p-6 rounded-2xl border-t-4 border-t-yellow-500 space-y-3 shadow-lg">
-                            <h3 className="text-xs md:text-sm font-bold text-white uppercase tracking-wider flex items-center"><i className="fas fa-bullhorn text-yellow-500 mr-2"></i> Teks Pengumuman (Banner Pop-up)</h3>
-                            <p className="text-[11px] text-slate-400">Teks ini akan dibaca oleh member saat menekan logo di tengah layar bawah.</p>
-                            <textarea 
-                                value={bannerText} 
-                                onChange={e => setBannerText(e.target.value)} 
-                                rows="5" 
-                                placeholder="Ketik naskah pengumuman di sini..." 
-                                className="w-full bg-slate-900 border border-slate-700 text-white p-4 rounded-xl text-xs md:text-sm outline-none focus:border-yellow-500 custom-scrollbar"
-                            ></textarea>
+                            <h3 className="text-xs md:text-sm font-bold text-white uppercase tracking-wider flex items-center"><i className="fas fa-bullhorn text-yellow-500 mr-2"></i> Teks Pengumuman (Logo Tengah)</h3>
+                            <textarea rows="5" value={bannerText} onChange={e => setBannerText(e.target.value)} placeholder="Tulis pengumuman untuk member di sini..." className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl p-3.5 text-xs focus:border-yellow-500 outline-none leading-relaxed"></textarea>
                         </div>
 
-                        {/* BAGIAN BARU: UPLOAD QRIS */}
                         <div className="glass-panel p-4 md:p-6 rounded-2xl border-t-4 border-t-emerald-500 space-y-4 shadow-lg">
-                            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
-                                <h3 className="text-xs md:text-sm font-bold text-white uppercase tracking-wider flex items-center"><i className="fas fa-qrcode text-emerald-500 mr-2"></i> Barcode QRIS Pembayaran</h3>
-                                {qrisImage && (
-                                    <button type="button" onClick={() => setQrisImage('')} className="text-[10px] bg-red-500/10 text-red-400 px-3 py-1.5 rounded-lg hover:bg-red-500 hover:text-white border border-red-500/30 transition font-bold"><i className="fas fa-trash mr-1"></i>Hapus QRIS</button>
-                                )}
-                            </div>
-                            
-                            <div className="flex flex-col md:flex-row gap-5 items-center bg-slate-900/50 p-4 rounded-xl border border-slate-800">
-                                <div className="w-full md:w-1/2">
-                                    <label className="block mb-2 text-xs font-bold text-slate-400">Pilih Gambar Barcode/QRIS (Otomatis Dikompres)</label>
-                                    <input type="file" accept="image/*" onChange={handleImageUpload} className="w-full text-xs text-slate-400 file:mr-4 file:py-2.5 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-emerald-500/20 file:text-emerald-400 hover:file:bg-emerald-500 hover:file:text-white transition cursor-pointer outline-none border border-slate-700 rounded-xl bg-slate-950" />
-                                    <p className="text-[10px] text-slate-500 mt-2.5 leading-relaxed"><i className="fas fa-info-circle mr-1"></i> Gambar yang Anda upload akan diperkecil & dioptimalkan secara otomatis oleh sistem agar aman tersimpan di Database.</p>
+                            <h3 className="text-xs md:text-sm font-bold text-white uppercase tracking-wider flex items-center"><i className="fas fa-qrcode text-emerald-500 mr-2"></i> Barcode QRIS Pembayaran</h3>
+                            <div className="flex flex-col sm:flex-row items-start sm:items-center gap-5">
+                                <div className="flex-1 w-full space-y-2">
+                                    <label className="inline-flex items-center gap-2 bg-slate-800 hover:bg-slate-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold cursor-pointer border border-slate-700 transition">
+                                        <i className="fas fa-upload text-emerald-400"></i> Unggah Gambar QRIS
+                                        <input type="file" accept="image/*" onChange={handleQrisUpload} className="hidden" />
+                                    </label>
+                                    <p className="text-[10px] text-slate-400">Gambar otomatis dikompres agar ringan dimuat di halaman pembayaran member baru.</p>
                                 </div>
-                                <div className="w-full md:w-1/2 flex justify-center md:border-l border-t md:border-t-0 border-slate-700 pt-5 md:pt-0 md:pl-5">
+                                <div className="shrink-0">
                                     {qrisImage ? (
-                                        <div className="bg-white p-2 rounded-xl shadow-lg border-2 border-emerald-500">
-                                            <img src={qrisImage} alt="Preview QRIS" className="max-h-40 object-contain rounded-lg" />
+                                        <div className="relative">
+                                            <img src={qrisImage} alt="Preview QRIS" className="w-32 h-32 object-contain bg-white rounded-xl p-1.5 border border-slate-700 shadow-lg" />
+                                            <button type="button" onClick={() => setQrisImage('')} title="Hapus QRIS" className="absolute -top-2 -right-2 bg-red-600 hover:bg-red-500 text-white w-6 h-6 rounded-full flex items-center justify-center text-[10px] shadow">
+                                                <i className="fas fa-times"></i>
+                                            </button>
                                         </div>
                                     ) : (
                                         <div className="w-32 h-32 border-2 border-dashed border-slate-700 bg-slate-950 rounded-xl flex flex-col items-center justify-center text-slate-500 shadow-inner">
@@ -1522,6 +1602,670 @@
                                                         <span className="bg-red-500/20 text-red-400 border border-red-500/30 px-2.5 py-1 rounded-full text-[9px] font-bold">DITOLAK</span>
                                                     )}
                                                 </td>
+                                            </tr>
+                                        ))
+                                    )}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // Helper aman untuk memformat nilai ke dalam kolom CSV
+        const escapeCsvCell = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+
+        const getAdminLevelRoman = (lvl) => {
+            const num = Number(lvl) || 1;
+            if (num === 1) return 'I';
+            return TIER_ROMANS[num - 2] || String(num);
+        };
+
+        // Fitur Khusus: Riwayat Member yang Melakukan Upgrade & Penerima Upgrade
+        const AdminUpgrades = ({ showToast }) => {
+            const [users, setUsers] = useState([]);
+            const [loading, setLoading] = useState(true);
+            const [searchTerm, setSearchTerm] = useState('');
+            const [levelFilter, setLevelFilter] = useState('ALL');
+            const [viewMode, setViewMode] = useState('transactions'); // 'transactions' | 'recipients'
+
+            useEffect(() => {
+                if (!window.KreaNovaBackend) {
+                    if (window.KreaNovaBackendReady) setLoading(false);
+                    return;
+                }
+                const { db, collection, onSnapshot } = window.KreaNovaBackend;
+                const unsub = onSnapshot(collection(db, "users"), (snapshot) => {
+                    const list = [];
+                    snapshot.forEach(docSnap => list.push({ id: docSnap.id, ...docSnap.data() }));
+                    setUsers(list);
+                    setLoading(false);
+                }, (err) => {
+                    console.error("Gagal memuat data upgrade:", err);
+                    setLoading(false);
+                });
+                return () => unsub();
+            }, []);
+
+            const userByRefCode = React.useMemo(() => {
+                const map = {};
+                users.forEach((u) => {
+                    if (u.referralCode) {
+                        const key = String(u.referralCode).trim().toUpperCase();
+                        if (key) map[key] = u;
+                    }
+                });
+                return map;
+            }, [users]);
+
+            // Kumpulkan seluruh transaksi upgrade dari upgradeHistory tiap member (termasuk data legacy)
+            const upgradeRecords = React.useMemo(() => {
+                const records = [];
+                users.forEach((u) => {
+                    const history = Array.isArray(u.upgradeHistory) ? u.upgradeHistory : [];
+                    if (history.length > 0) {
+                        history.forEach((item, idx) => {
+                            const recCode = item.recipientCode ? String(item.recipientCode).trim().toUpperCase() : 'KREANOVA';
+                            const recUser = recCode !== 'KREANOVA' ? userByRefCode[recCode] : null;
+                            const recName = (item.recipientName && String(item.recipientName).trim())
+                                || (recUser ? recUser.name : '')
+                                || (recCode === 'KREANOVA' ? 'Sistem / Perusahaan' : recCode);
+                            const recType = item.recipientType || (recCode === 'KREANOVA' ? 'sistem' : 'upline');
+
+                            records.push({
+                                id: item.id || `${u.id}_upg_${idx}`,
+                                senderId: u.id,
+                                senderName: u.name || '-',
+                                senderCode: u.referralCode || '-',
+                                senderPhone: u.phone || '-',
+                                fromLevel: Number(item.fromLevel) || Math.max(1, (Number(item.toLevel) || 2) - 1),
+                                toLevel: Number(item.toLevel) || 2,
+                                roman: item.roman || getAdminLevelRoman(item.toLevel || 2),
+                                feePaid: Number(item.feePaid || 0),
+                                upgradePercent: item.upgradePercent !== undefined ? Number(item.upgradePercent) : null,
+                                recipientCode: recCode,
+                                recipientName: recName,
+                                recipientPhone: recUser?.phone || '',
+                                recipientType: recType,
+                                upgradedAt: item.upgradedAt || u.upgradedAt || u.createdAt || ''
+                            });
+                        });
+                    } else if (Number(u.upgradeContributionTotal || 0) > 0) {
+                        const recCode = u.upgradeRecipientCode ? String(u.upgradeRecipientCode).trim().toUpperCase() : 'KREANOVA';
+                        const recUser = recCode !== 'KREANOVA' ? userByRefCode[recCode] : null;
+                        records.push({
+                            id: `legacy_${u.id}`,
+                            senderId: u.id,
+                            senderName: u.name || '-',
+                            senderCode: u.referralCode || '-',
+                            senderPhone: u.phone || '-',
+                            fromLevel: 1,
+                            toLevel: Number(u.upgradeLevel) || 2,
+                            roman: getAdminLevelRoman(u.upgradeLevel || 2),
+                            feePaid: Number(u.upgradeContributionTotal || 0),
+                            upgradePercent: null,
+                            recipientCode: recCode,
+                            recipientName: (u.upgradeRecipientName && String(u.upgradeRecipientName).trim())
+                                || (recUser ? recUser.name : '')
+                                || (recCode === 'KREANOVA' ? 'Sistem / Perusahaan' : recCode),
+                            recipientPhone: recUser?.phone || '',
+                            recipientType: recCode === 'KREANOVA' ? 'sistem' : 'upline',
+                            upgradedAt: u.upgradedAt || u.createdAt || ''
+                        });
+                    }
+                });
+
+                records.sort((a, b) => new Date(b.upgradedAt || 0) - new Date(a.upgradedAt || 0));
+                return records;
+            }, [users, userByRefCode]);
+
+            const summary = React.useMemo(() => {
+                const uniqueSenders = new Set();
+                let totalAmount = 0;
+                let toMembersAmount = 0;
+                let toSystemAmount = 0;
+                upgradeRecords.forEach((r) => {
+                    uniqueSenders.add(r.senderId);
+                    totalAmount += r.feePaid;
+                    if (r.recipientCode === 'KREANOVA') toSystemAmount += r.feePaid;
+                    else toMembersAmount += r.feePaid;
+                });
+                return {
+                    totalTx: upgradeRecords.length,
+                    uniqueSenders: uniqueSenders.size,
+                    totalAmount,
+                    toMembersAmount,
+                    toSystemAmount
+                };
+            }, [upgradeRecords]);
+
+            const recipientSummary = React.useMemo(() => {
+                const map = {};
+                upgradeRecords.forEach((r) => {
+                    const key = r.recipientCode || 'KREANOVA';
+                    if (!map[key]) {
+                        map[key] = {
+                            recipientCode: key,
+                            recipientName: r.recipientName,
+                            recipientPhone: r.recipientPhone,
+                            isSystem: key === 'KREANOVA',
+                            count: 0,
+                            totalReceived: 0,
+                            senders: []
+                        };
+                    }
+                    map[key].count += 1;
+                    map[key].totalReceived += r.feePaid;
+                    map[key].senders.push(`${r.senderName} (Lv ${r.toLevel})`);
+                });
+                return Object.values(map).sort((a, b) => b.totalReceived - a.totalReceived);
+            }, [upgradeRecords]);
+
+            const filteredRecords = React.useMemo(() => {
+                const q = searchTerm.trim().toLowerCase();
+                return upgradeRecords.filter((r) => {
+                    const matchLevel = levelFilter === 'ALL' || String(r.toLevel) === levelFilter;
+                    const matchQuery = !q
+                        || r.senderName.toLowerCase().includes(q)
+                        || r.senderCode.toLowerCase().includes(q)
+                        || r.recipientName.toLowerCase().includes(q)
+                        || r.recipientCode.toLowerCase().includes(q);
+                    return matchLevel && matchQuery;
+                });
+            }, [upgradeRecords, searchTerm, levelFilter]);
+
+            const filteredRecipients = React.useMemo(() => {
+                const q = searchTerm.trim().toLowerCase();
+                if (!q) return recipientSummary;
+                return recipientSummary.filter((r) =>
+                    r.recipientName.toLowerCase().includes(q)
+                    || r.recipientCode.toLowerCase().includes(q)
+                    || r.senders.some(s => s.toLowerCase().includes(q))
+                );
+            }, [recipientSummary, searchTerm]);
+
+            const getRecipientBadge = (type, code) => {
+                if (code === 'KREANOVA' || type === 'sistem') {
+                    return { label: 'Sistem / Perusahaan', cls: 'bg-amber-500/20 text-amber-300 border-amber-500/30' };
+                }
+                if (type === 'sponsor') {
+                    return { label: 'Sponsor Langsung', cls: 'bg-blue-500/20 text-blue-300 border-blue-500/30' };
+                }
+                if (type === 'upline_2') {
+                    return { label: 'Upline ke-2', cls: 'bg-purple-500/20 text-purple-300 border-purple-500/30' };
+                }
+                return { label: 'Upline Langsung', cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' };
+            };
+
+            const handleExportCSV = () => {
+                if (filteredRecords.length === 0) {
+                    showToast("Tidak ada data upgrade untuk diekspor.", "warning");
+                    return;
+                }
+                let csv = "Waktu Upgrade,Member Upgrade,ID Member,Dari Level,Ke Level,Penerima Upgrade,ID Penerima,Kategori Penerima,Nominal (Rp),Persentase (%)\n";
+                filteredRecords.forEach((r) => {
+                    const badge = getRecipientBadge(r.recipientType, r.recipientCode);
+                    csv += [
+                        r.upgradedAt ? new Date(r.upgradedAt).toLocaleString('id-ID') : '-',
+                        r.senderName,
+                        r.senderCode,
+                        `Level ${r.fromLevel}`,
+                        `Level ${r.toLevel}`,
+                        r.recipientName,
+                        r.recipientCode,
+                        badge.label,
+                        r.feePaid,
+                        r.upgradePercent !== null ? `${r.upgradePercent}%` : '-'
+                    ].map(escapeCsvCell).join(',') + '\n';
+                });
+                const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement("a");
+                link.href = url;
+                link.download = `Riwayat_Upgrade_KreaNova_${new Date().toISOString().split('T')[0]}.csv`;
+                link.click();
+                URL.revokeObjectURL(url);
+                showToast("Berhasil mendownload Riwayat Upgrade (CSV)!", "success");
+            };
+
+            return (
+                <div className="animate-fade-in space-y-6 pb-12">
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                        <div>
+                            <h2 className="text-xl md:text-2xl font-bold text-white tracking-wide"><i className="fas fa-arrow-circle-up text-amber-400 mr-2"></i> Riwayat Upgrade Level</h2>
+                            <p className="text-slate-400 text-xs mt-1">Pantau daftar member yang melakukan upgrade beserta penerima dana upgrade secara real-time.</p>
+                        </div>
+                        <button onClick={handleExportCSV} className="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap shadow-md self-start md:self-auto">
+                            <i className="fas fa-file-excel mr-2"></i>Export CSV
+                        </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                        <div className="glass-panel p-5 rounded-2xl border-t-4 border-t-amber-500 shadow-lg">
+                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Total Transaksi Upgrade</p>
+                            <h3 className="text-2xl font-black text-white mt-2">{loading ? '...' : summary.totalTx}</h3>
+                            <p className="text-[10px] text-slate-400 mt-1">{summary.uniqueSenders} member unik</p>
+                        </div>
+                        <div className="glass-panel p-5 rounded-2xl border-t-4 border-t-blue-500 shadow-lg">
+                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Total Dana Upgrade</p>
+                            <h3 className="text-xl font-black text-white mt-2">{loading ? '...' : formatIDR(summary.totalAmount)}</h3>
+                            <p className="text-[10px] text-slate-400 mt-1">Akumulasi seluruh level</p>
+                        </div>
+                        <div className="glass-panel p-5 rounded-2xl border-t-4 border-t-emerald-500 shadow-lg">
+                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Diterima Member (Upline)</p>
+                            <h3 className="text-xl font-black text-emerald-400 mt-2">{loading ? '...' : formatIDR(summary.toMembersAmount)}</h3>
+                            <p className="text-[10px] text-slate-400 mt-1">Masuk ke saldo upline/sponsor</p>
+                        </div>
+                        <div className="glass-panel p-5 rounded-2xl border-t-4 border-t-purple-500 shadow-lg">
+                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Masuk ke Sistem (KREANOVA)</p>
+                            <h3 className="text-xl font-black text-purple-300 mt-2">{loading ? '...' : formatIDR(summary.toSystemAmount)}</h3>
+                            <p className="text-[10px] text-slate-400 mt-1">Tanpa upline di atasnya</p>
+                        </div>
+                    </div>
+
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                        <div className="inline-flex bg-slate-900 border border-slate-800 rounded-xl p-1 self-start">
+                            <button type="button" onClick={() => setViewMode('transactions')} className={`px-3.5 py-2 rounded-lg text-xs font-bold transition ${viewMode === 'transactions' ? 'bg-blue-600 text-white shadow' : 'text-slate-400 hover:text-white'}`}>
+                                <i className="fas fa-list mr-1.5"></i>Daftar Transaksi ({filteredRecords.length})
+                            </button>
+                            <button type="button" onClick={() => setViewMode('recipients')} className={`px-3.5 py-2 rounded-lg text-xs font-bold transition ${viewMode === 'recipients' ? 'bg-blue-600 text-white shadow' : 'text-slate-400 hover:text-white'}`}>
+                                <i className="fas fa-user-check mr-1.5"></i>Rekap Penerima ({filteredRecipients.length})
+                            </button>
+                        </div>
+
+                        <div className="flex flex-col sm:flex-row gap-2.5 w-full md:w-auto">
+                            {viewMode === 'transactions' && (
+                                <select value={levelFilter} onChange={(e) => setLevelFilter(e.target.value)} className="bg-slate-900 border border-slate-700 text-white px-3.5 py-2.5 rounded-xl text-xs outline-none focus:border-blue-500">
+                                    <option value="ALL">Semua Level Tujuan</option>
+                                    {TIER_ROMANS.map((roman, idx) => (
+                                        <option key={roman} value={String(idx + 2)}>Level {idx + 2} ({roman})</option>
+                                    ))}
+                                </select>
+                            )}
+                            <div className="relative w-full sm:w-64">
+                                <i className="fas fa-search absolute left-3.5 top-3 text-slate-500 text-xs"></i>
+                                <input type="text" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} placeholder="Cari pengirim / penerima..." className="w-full bg-slate-900 border border-slate-700 text-white pl-9 pr-4 py-2.5 rounded-xl text-xs outline-none focus:border-blue-500" />
+                            </div>
+                        </div>
+                    </div>
+
+                    {viewMode === 'transactions' ? (
+                        <div className="glass-panel rounded-2xl border border-slate-800 overflow-hidden shadow-xl">
+                            <div className="overflow-x-auto custom-scrollbar">
+                                <table className="w-full text-left border-collapse min-w-[820px]">
+                                    <thead>
+                                        <tr className="bg-slate-900/90 text-slate-400 text-[10px] font-bold uppercase tracking-wider border-b border-slate-800">
+                                            <th className="p-3 md:p-4">Waktu</th>
+                                            <th className="p-3 md:p-4">Member yang Upgrade</th>
+                                            <th className="p-3 md:p-4 text-center">Kenaikan Level</th>
+                                            <th className="p-3 md:p-4">Penerima Upgrade</th>
+                                            <th className="p-3 md:p-4 text-right">Nominal Upgrade</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-800/60 text-xs">
+                                        {loading ? (
+                                            <tr><td colSpan="5" className="p-8 text-center text-slate-500"><i className="fas fa-circle-notch fa-spin text-2xl mb-2"></i><p>Memuat riwayat upgrade...</p></td></tr>
+                                        ) : filteredRecords.length === 0 ? (
+                                            <tr><td colSpan="5" className="p-8 text-center text-slate-500">Belum ada data transaksi upgrade.</td></tr>
+                                        ) : (
+                                            filteredRecords.map((r) => {
+                                                const badge = getRecipientBadge(r.recipientType, r.recipientCode);
+                                                return (
+                                                    <tr key={r.id} className="hover:bg-slate-800/40 transition">
+                                                        <td className="p-3 md:p-4 text-[10px] text-slate-400 whitespace-nowrap">
+                                                            {r.upgradedAt ? new Date(r.upgradedAt).toLocaleString('id-ID') : '-'}
+                                                        </td>
+                                                        <td className="p-3 md:p-4">
+                                                            <p className="font-bold text-white">{r.senderName}</p>
+                                                            <p className="text-[10px] text-yellow-500 font-mono">ID: {r.senderCode}</p>
+                                                        </td>
+                                                        <td className="p-3 md:p-4 text-center whitespace-nowrap">
+                                                            <span className="bg-slate-800 text-slate-300 border border-slate-700 px-2 py-0.5 rounded text-[10px] font-bold">Lv {r.fromLevel}</span>
+                                                            <i className="fas fa-arrow-right text-amber-400 mx-1.5 text-[10px]"></i>
+                                                            <span className="bg-amber-500/20 text-amber-300 border border-amber-500/40 px-2 py-0.5 rounded text-[10px] font-bold">Lv {r.toLevel} ({r.roman})</span>
+                                                        </td>
+                                                        <td className="p-3 md:p-4">
+                                                            <p className="font-bold text-emerald-400">{r.recipientName}</p>
+                                                            <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                                                                <span className="text-[10px] text-slate-400 font-mono">ID: {r.recipientCode}</span>
+                                                                <span className={`text-[8px] font-bold px-1.5 py-0.5 rounded border ${badge.cls}`}>{badge.label}</span>
+                                                            </div>
+                                                        </td>
+                                                        <td className="p-3 md:p-4 text-right font-mono whitespace-nowrap">
+                                                            <p className="font-black text-amber-300 text-sm">{formatIDR(r.feePaid)}</p>
+                                                            {r.upgradePercent !== null && (
+                                                                <p className="text-[9px] text-slate-400 font-sans">Tarif {r.upgradePercent}%</p>
+                                                            )}
+                                                        </td>
+                                                    </tr>
+                                                );
+                                            })
+                                        )}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    ) : (
+                        <div className="glass-panel rounded-2xl border border-slate-800 overflow-hidden shadow-xl">
+                            <div className="overflow-x-auto custom-scrollbar">
+                                <table className="w-full text-left border-collapse min-w-[760px]">
+                                    <thead>
+                                        <tr className="bg-slate-900/90 text-slate-400 text-[10px] font-bold uppercase tracking-wider border-b border-slate-800">
+                                            <th className="p-3 md:p-4">Penerima Upgrade</th>
+                                            <th className="p-3 md:p-4 text-center">Jumlah Masuk</th>
+                                            <th className="p-3 md:p-4">Dari Member</th>
+                                            <th className="p-3 md:p-4 text-right">Total Diterima</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-800/60 text-xs">
+                                        {loading ? (
+                                            <tr><td colSpan="4" className="p-8 text-center text-slate-500"><i className="fas fa-circle-notch fa-spin text-2xl mb-2"></i><p>Memuat rekap penerima...</p></td></tr>
+                                        ) : filteredRecipients.length === 0 ? (
+                                            <tr><td colSpan="4" className="p-8 text-center text-slate-500">Belum ada penerima upgrade.</td></tr>
+                                        ) : (
+                                            filteredRecipients.map((rec) => (
+                                                <tr key={rec.recipientCode} className="hover:bg-slate-800/40 transition">
+                                                    <td className="p-3 md:p-4">
+                                                        <p className={`font-bold ${rec.isSystem ? 'text-amber-300' : 'text-white'}`}>{rec.recipientName}</p>
+                                                        <p className="text-[10px] text-slate-400 font-mono">ID: {rec.recipientCode}</p>
+                                                    </td>
+                                                    <td className="p-3 md:p-4 text-center">
+                                                        <span className="bg-blue-500/20 text-blue-300 border border-blue-500/30 px-2.5 py-1 rounded-full text-[10px] font-bold">{rec.count}x</span>
+                                                    </td>
+                                                    <td className="p-3 md:p-4">
+                                                        <div className="flex flex-wrap gap-1.5 max-w-md">
+                                                            {rec.senders.map((s, i) => (
+                                                                <span key={i} className="bg-slate-800/90 border border-slate-700 text-slate-300 text-[10px] px-2 py-0.5 rounded-lg">{s}</span>
+                                                            ))}
+                                                        </div>
+                                                    </td>
+                                                    <td className="p-3 md:p-4 text-right font-mono font-black text-emerald-400 text-sm whitespace-nowrap">
+                                                        {formatIDR(rec.totalReceived)}
+                                                    </td>
+                                                </tr>
+                                            ))
+                                        )}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        // Fitur Khusus: Perhitungan Sisa Dana Perusahaan (Registrasi - Bonus Sponsor + Kode Unik & Upgrade Sistem)
+        const AdminCompanyFinance = ({ showToast, bonusConfig = DEFAULT_BONUS_CONFIG }) => {
+            const [users, setUsers] = useState([]);
+            const [loading, setLoading] = useState(true);
+            const [searchTerm, setSearchTerm] = useState('');
+
+            const cfg = getActiveBonusConfig(bonusConfig);
+
+            useEffect(() => {
+                if (!window.KreaNovaBackend) {
+                    if (window.KreaNovaBackendReady) setLoading(false);
+                    return;
+                }
+                const { db, collection, onSnapshot } = window.KreaNovaBackend;
+                const unsub = onSnapshot(collection(db, "users"), (snapshot) => {
+                    const list = [];
+                    snapshot.forEach(docSnap => list.push({ id: docSnap.id, ...docSnap.data() }));
+                    setUsers(list);
+                    setLoading(false);
+                }, (err) => {
+                    console.error("Gagal memuat data dana perusahaan:", err);
+                    setLoading(false);
+                });
+                return () => unsub();
+            }, []);
+
+            const userNameByRefCode = React.useMemo(() => {
+                const map = {};
+                users.forEach((u) => {
+                    if (u.referralCode && u.name) {
+                        const key = String(u.referralCode).trim().toUpperCase();
+                        if (key) map[key] = u.name;
+                    }
+                });
+                return map;
+            }, [users]);
+
+            const financeData = React.useMemo(() => {
+                const rows = [];
+                let totalRegFee = 0;
+                let totalUniqueCode = 0;
+                let totalSponsorBonus = 0;
+                let totalCompanyNet = 0;
+                let withSponsorCount = 0;
+                let noSponsorCount = 0;
+                let systemUpgradeIncome = 0;
+
+                users.forEach((u) => {
+                    // Hitung dana upgrade yang masuk langsung ke sistem (KREANOVA)
+                    const history = Array.isArray(u.upgradeHistory) ? u.upgradeHistory : [];
+                    if (history.length > 0) {
+                        history.forEach((h) => {
+                            const recCode = h.recipientCode ? String(h.recipientCode).trim().toUpperCase() : 'KREANOVA';
+                            if (recCode === 'KREANOVA') systemUpgradeIncome += Number(h.feePaid || 0);
+                        });
+                    } else if (Number(u.upgradeContributionTotal || 0) > 0) {
+                        const recCode = u.upgradeRecipientCode ? String(u.upgradeRecipientCode).trim().toUpperCase() : 'KREANOVA';
+                        if (recCode === 'KREANOVA') systemUpgradeIncome += Number(u.upgradeContributionTotal || 0);
+                    }
+
+                    if (u.status !== 'ACTIVE') return;
+
+                    const regFee = REGISTRATION_FEE;
+                    const billAmount = Number(u.billAmount || REGISTRATION_FEE);
+                    const uniqueCode = Math.max(0, billAmount - REGISTRATION_FEE);
+                    const sponsorCode = u.sponsor ? String(u.sponsor).trim().toUpperCase() : '';
+                    const hasMemberSponsor = Boolean(sponsorCode && sponsorCode !== 'KREANOVA');
+
+                    let sponsorBonus = 0;
+                    let sponsorPct = 0;
+                    if (typeof u.sponsorBonusPaid === 'number' && u.sponsorBonusPaid >= 0) {
+                        sponsorBonus = u.sponsorBonusPaid;
+                        sponsorPct = typeof u.sponsorPercentApplied === 'number'
+                            ? u.sponsorPercentApplied
+                            : (sponsorBonus > 0 ? cfg.sponsorPercent : 0);
+                    } else if (hasMemberSponsor) {
+                        sponsorBonus = cfg.sponsorBonusAmount;
+                        sponsorPct = cfg.sponsorPercent;
+                    }
+
+                    if (sponsorBonus > 0) withSponsorCount += 1;
+                    else noSponsorCount += 1;
+
+                    const companyNet = Math.max(0, regFee - sponsorBonus);
+                    totalRegFee += regFee;
+                    totalUniqueCode += uniqueCode;
+                    totalSponsorBonus += sponsorBonus;
+                    totalCompanyNet += companyNet;
+
+                    rows.push({
+                        id: u.id,
+                        name: u.name || '-',
+                        referralCode: u.referralCode || '-',
+                        createdAt: u.createdAt || '',
+                        sponsorCode: sponsorCode || 'KREANOVA',
+                        sponsorName: hasMemberSponsor ? (userNameByRefCode[sponsorCode] || '') : '',
+                        hasMemberSponsor,
+                        regFee,
+                        uniqueCode,
+                        sponsorBonus,
+                        sponsorPct,
+                        companyNet
+                    });
+                });
+
+                rows.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+
+                return {
+                    rows,
+                    activeCount: rows.length,
+                    withSponsorCount,
+                    noSponsorCount,
+                    totalRegFee,
+                    totalUniqueCode,
+                    totalSponsorBonus,
+                    totalCompanyNet,
+                    systemUpgradeIncome,
+                    grandTotalCompany: totalCompanyNet + totalUniqueCode + systemUpgradeIncome
+                };
+            }, [users, userNameByRefCode, cfg]);
+
+            const filteredRows = React.useMemo(() => {
+                const q = searchTerm.trim().toLowerCase();
+                if (!q) return financeData.rows;
+                return financeData.rows.filter((r) =>
+                    r.name.toLowerCase().includes(q)
+                    || r.referralCode.toLowerCase().includes(q)
+                    || r.sponsorCode.toLowerCase().includes(q)
+                    || r.sponsorName.toLowerCase().includes(q)
+                );
+            }, [financeData.rows, searchTerm]);
+
+            const sampleSponsorCut = cfg.sponsorBonusAmount;
+            const sampleCompanyNet = Math.max(0, REGISTRATION_FEE - sampleSponsorCut);
+            const sampleCompanyPct = Math.round((sampleCompanyNet / REGISTRATION_FEE) * 10000) / 100;
+
+            const handleExportCSV = () => {
+                if (filteredRows.length === 0) {
+                    showToast("Tidak ada data member aktif untuk diekspor.", "warning");
+                    return;
+                }
+                let csv = "Tanggal Daftar,Nama Member,ID Member,Sponsor,Registrasi Pokok (Rp),Potongan Bonus Sponsor (%),Nominal Sponsor (Rp),Sisa Milik Perusahaan (Rp),Kode Unik (Rp)\n";
+                filteredRows.forEach((r) => {
+                    csv += [
+                        r.createdAt ? new Date(r.createdAt).toLocaleString('id-ID') : '-',
+                        r.name,
+                        r.referralCode,
+                        r.sponsorName ? `${r.sponsorName} (${r.sponsorCode})` : r.sponsorCode,
+                        r.regFee,
+                        `${r.sponsorPct}%`,
+                        r.sponsorBonus,
+                        r.companyNet,
+                        r.uniqueCode
+                    ].map(escapeCsvCell).join(',') + '\n';
+                });
+                const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement("a");
+                link.href = url;
+                link.download = `Dana_Perusahaan_KreaNova_${new Date().toISOString().split('T')[0]}.csv`;
+                link.click();
+                URL.revokeObjectURL(url);
+                showToast("Berhasil mendownload Laporan Dana Perusahaan (CSV)!", "success");
+            };
+
+            return (
+                <div className="animate-fade-in space-y-6 pb-12">
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                        <div>
+                            <h2 className="text-xl md:text-2xl font-bold text-white tracking-wide"><i className="fas fa-landmark text-emerald-400 mr-2"></i> Dana Perusahaan</h2>
+                            <p className="text-slate-400 text-xs mt-1">Rekap otomatis sisa dana milik perusahaan dari registrasi member aktif setelah dikurangi bonus sponsor.</p>
+                        </div>
+                        <button onClick={handleExportCSV} className="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap shadow-md self-start md:self-auto">
+                            <i className="fas fa-file-excel mr-2"></i>Export Laporan CSV
+                        </button>
+                    </div>
+
+                    <div className="glass-panel p-4 md:p-5 rounded-2xl border border-emerald-500/30 bg-emerald-950/20 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                        <div className="flex items-start gap-3">
+                            <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0">
+                                <i className="fas fa-calculator text-lg"></i>
+                            </div>
+                            <div>
+                                <p className="text-xs font-bold text-white">Rumus Sisa Dana per 1 Member Aktif</p>
+                                <p className="text-[11px] text-slate-300 mt-0.5">
+                                    Registrasi <strong className="text-white">{formatIDR(REGISTRATION_FEE)}</strong> − Bonus Sponsor <strong className="text-amber-300">{cfg.sponsorPercent}% ({formatIDR(sampleSponsorCut)})</strong> = <strong className="text-emerald-400">{formatIDR(sampleCompanyNet)} ({sampleCompanyPct}%)</strong> milik perusahaan.
+                                </p>
+                                <p className="text-[10px] text-slate-400 mt-1">
+                                    * Hanya menghitung member berstatus <strong>ACTIVE</strong>. Member tanpa sponsor (ID <code>KREANOVA</code>) tidak dipotong bonus sponsor sehingga 100% masuk ke perusahaan.
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                        <div className="glass-panel p-5 rounded-2xl border-t-4 border-t-emerald-500 shadow-lg">
+                            <p className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider">Sisa Dana Perusahaan</p>
+                            <h3 className="text-xl font-black text-emerald-400 mt-2">{loading ? '...' : formatIDR(financeData.totalCompanyNet)}</h3>
+                            <p className="text-[10px] text-slate-400 mt-1">Registrasi pokok − bonus sponsor</p>
+                        </div>
+                        <div className="glass-panel p-5 rounded-2xl border-t-4 border-t-blue-500 shadow-lg">
+                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Total Registrasi Pokok</p>
+                            <h3 className="text-xl font-black text-white mt-2">{loading ? '...' : formatIDR(financeData.totalRegFee)}</h3>
+                            <p className="text-[10px] text-slate-400 mt-1">{financeData.activeCount} member aktif × {formatIDR(REGISTRATION_FEE)}</p>
+                        </div>
+                        <div className="glass-panel p-5 rounded-2xl border-t-4 border-t-amber-500 shadow-lg">
+                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Potongan Bonus Sponsor</p>
+                            <h3 className="text-xl font-black text-amber-300 mt-2">{loading ? '...' : `- ${formatIDR(financeData.totalSponsorBonus)}`}</h3>
+                            <p className="text-[10px] text-slate-400 mt-1">{financeData.withSponsorCount} bersponsor · {financeData.noSponsorCount} tanpa sponsor</p>
+                        </div>
+                        <div className="glass-panel p-5 rounded-2xl border-t-4 border-t-purple-500 shadow-lg">
+                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Total + Unik & Upgrade Sistem</p>
+                            <h3 className="text-xl font-black text-purple-300 mt-2">{loading ? '...' : formatIDR(financeData.grandTotalCompany)}</h3>
+                            <p className="text-[10px] text-slate-400 mt-1">Unik: {formatIDR(financeData.totalUniqueCode)} · Upg: {formatIDR(financeData.systemUpgradeIncome)}</p>
+                        </div>
+                    </div>
+
+                    <div className="glass-panel rounded-2xl border border-slate-800 overflow-hidden shadow-xl">
+                        <div className="p-4 md:p-5 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <h3 className="text-xs md:text-sm font-bold text-white uppercase tracking-wider flex items-center">
+                                <i className="fas fa-receipt text-emerald-400 mr-2"></i> Rincian per Member Aktif ({filteredRows.length})
+                            </h3>
+                            <div className="relative w-full sm:w-64">
+                                <i className="fas fa-search absolute left-3.5 top-3 text-slate-500 text-xs"></i>
+                                <input type="text" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} placeholder="Cari member atau sponsor..." className="w-full bg-slate-900 border border-slate-700 text-white pl-9 pr-4 py-2.5 rounded-xl text-xs outline-none focus:border-blue-500" />
+                            </div>
+                        </div>
+                        <div className="overflow-x-auto custom-scrollbar">
+                            <table className="w-full text-left border-collapse min-w-[840px]">
+                                <thead>
+                                    <tr className="bg-slate-900/90 text-slate-400 text-[10px] font-bold uppercase tracking-wider border-b border-slate-800">
+                                        <th className="p-3 md:p-4">Tanggal</th>
+                                        <th className="p-3 md:p-4">Member Aktif</th>
+                                        <th className="p-3 md:p-4">Sponsor</th>
+                                        <th className="p-3 md:p-4 text-right">Registrasi Pokok</th>
+                                        <th className="p-3 md:p-4 text-right">Potongan Sponsor</th>
+                                        <th className="p-3 md:p-4 text-right">Kode Unik</th>
+                                        <th className="p-3 md:p-4 text-right">Milik Perusahaan</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-800/60 text-xs">
+                                    {loading ? (
+                                        <tr><td colSpan="7" className="p-8 text-center text-slate-500"><i className="fas fa-circle-notch fa-spin text-2xl mb-2"></i><p>Menghitung dana perusahaan...</p></td></tr>
+                                    ) : filteredRows.length === 0 ? (
+                                        <tr><td colSpan="7" className="p-8 text-center text-slate-500">Belum ada member aktif.</td></tr>
+                                    ) : (
+                                        filteredRows.map((r) => (
+                                            <tr key={r.id} className="hover:bg-slate-800/40 transition">
+                                                <td className="p-3 md:p-4 text-[10px] text-slate-400 whitespace-nowrap">
+                                                    {r.createdAt ? new Date(r.createdAt).toLocaleDateString('id-ID') : '-'}
+                                                </td>
+                                                <td className="p-3 md:p-4">
+                                                    <p className="font-bold text-white">{r.name}</p>
+                                                    <p className="text-[10px] text-yellow-500 font-mono">ID: {r.referralCode}</p>
+                                                </td>
+                                                <td className="p-3 md:p-4">
+                                                    <p className={`font-bold text-[11px] ${r.hasMemberSponsor ? 'text-blue-400' : 'text-slate-400'}`}>
+                                                        {r.sponsorName || r.sponsorCode}
+                                                    </p>
+                                                    {r.sponsorName && <p className="text-[10px] text-slate-500 font-mono">{r.sponsorCode}</p>}
+                                                </td>
+                                                <td className="p-3 md:p-4 text-right font-mono text-white whitespace-nowrap">{formatIDR(r.regFee)}</td>
+                                                <td className="p-3 md:p-4 text-right font-mono whitespace-nowrap">
+                                                    {r.sponsorBonus > 0 ? (
+                                                        <span className="text-amber-300">- {formatIDR(r.sponsorBonus)} <span className="text-[9px] text-slate-400">({r.sponsorPct}%)</span></span>
+                                                    ) : (
+                                                        <span className="text-slate-500">Rp 0</span>
+                                                    )}
+                                                </td>
+                                                <td className="p-3 md:p-4 text-right font-mono text-purple-300 whitespace-nowrap">{formatIDR(r.uniqueCode)}</td>
+                                                <td className="p-3 md:p-4 text-right font-mono font-black text-emerald-400 whitespace-nowrap">{formatIDR(r.companyNet)}</td>
                                             </tr>
                                         ))
                                     )}
@@ -1942,6 +2686,12 @@
                                 <div className="flex items-center"><i className="fas fa-money-bill-wave w-6"></i> Keuangan (WD)</div>
                                 {pendingWDCount > 0 && <span className="bg-orange-500 text-white text-[9px] md:text-[10px] font-bold px-2 py-0.5 rounded-full animate-pulse">{pendingWDCount}</span>}
                             </button>
+                            <button onClick={() => { setActiveMenu('upgrades'); setIsSidebarOpen(false); }} className={`w-full flex items-center px-4 py-3 rounded-xl text-xs md:text-sm font-semibold transition-all duration-200 ${activeMenu === 'upgrades' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'text-slate-400 hover:bg-slate-800/50 hover:text-white'}`}>
+                                <i className="fas fa-arrow-circle-up w-6"></i> Riwayat Upgrade
+                            </button>
+                            <button onClick={() => { setActiveMenu('company_finance'); setIsSidebarOpen(false); }} className={`w-full flex items-center px-4 py-3 rounded-xl text-xs md:text-sm font-semibold transition-all duration-200 ${activeMenu === 'company_finance' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'text-slate-400 hover:bg-slate-800/50 hover:text-white'}`}>
+                                <i className="fas fa-landmark w-6"></i> Dana Perusahaan
+                            </button>
                             <button onClick={() => { setActiveMenu('bonus_settings'); setIsSidebarOpen(false); }} className={`w-full flex items-center px-4 py-3 rounded-xl text-xs md:text-sm font-semibold transition-all duration-200 ${activeMenu === 'bonus_settings' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30' : 'text-slate-400 hover:bg-slate-800/50 hover:text-white'}`}>
                                 <i className="fas fa-sliders-h w-6"></i> Pengaturan Bonus
                             </button>
@@ -1961,7 +2711,7 @@
                                     <i className="fas fa-bars text-lg"></i>
                                 </button>
                                 <div className="text-slate-400 text-xs md:text-sm font-medium hidden sm:block">
-                                    <span className="text-blue-500">Super Admin</span> <i className="fas fa-chevron-right text-[10px] mx-2 opacity-50"></i> <span className="capitalize">{activeMenu === 'wd' ? 'Keuangan' : activeMenu === 'bonus_settings' ? 'Pengaturan Bonus' : activeMenu.replace('_', ' ')}</span>
+                                    <span className="text-blue-500">Super Admin</span> <i className="fas fa-chevron-right text-[10px] mx-2 opacity-50"></i> <span className="capitalize">{activeMenu === 'wd' ? 'Keuangan (WD)' : activeMenu === 'upgrades' ? 'Riwayat Upgrade' : activeMenu === 'company_finance' ? 'Dana Perusahaan' : activeMenu === 'bonus_settings' ? 'Pengaturan Bonus' : activeMenu.replace('_', ' ')}</span>
                                 </div>
                             </div>
 
@@ -1989,6 +2739,8 @@
                                 {activeMenu === 'users' && <AdminUsers showToast={showToast} bonusConfig={bonusConfig} />}
                                 {activeMenu === 'links' && <AdminLinks showToast={showToast} />}
                                 {activeMenu === 'wd' && <AdminWD showToast={showToast} />}
+                                {activeMenu === 'upgrades' && <AdminUpgrades showToast={showToast} />}
+                                {activeMenu === 'company_finance' && <AdminCompanyFinance showToast={showToast} bonusConfig={bonusConfig} />}
                                 {activeMenu === 'bonus_settings' && <AdminBonusSettings showToast={showToast} />}
                             </div>
                         </div>
